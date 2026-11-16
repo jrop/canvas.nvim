@@ -8,7 +8,8 @@ encoder is written in Lua, the same code runs on the LuaJIT that Neovim embeds,
 and the library modules never call the Neovim API.
 
 The repository is a library, not a plugin. It is meant to be vendored into
-another Lua project, or placed on the Lua module path. The only runtime
+another Lua project with [nvim-bundle](#install-canvas), or placed on the Lua
+module path. The only runtime
 dependency is LuaJIT's `bit` library, which supplies the 32-bit operations used
 by CRC32 and the DEFLATE stream.
 
@@ -107,12 +108,23 @@ canvas named `c`.
 
 ### Install canvas
 
-The library is a directory of Lua modules, so installation means making
-`require 'canvas'` resolve. Choose one of the following three approaches.
+Vendor canvas into your plugin with
+[nvim-bundle](https://github.com/jrop/nvim-bundle#install):
 
-**Vendor the files.** Copy `lua/canvas.lua` and the `lua/canvas/` directory into
-your project's `lua/` directory. The package name comes from the path, so the
-copy must keep `canvas.lua` and `canvas/` side by side.
+```sh
+nvim-bundle install jrop/canvas.nvim@master canvas
+```
+
+This bundles `canvas` and its `color`, `font`, and `math` modules into one
+file, `lua/<your-plugin>/vendor/canvas.lua`, and records the commit it used in
+`nvim-bundle.json`. Your code loads it with
+`local Canvas = require '<your-plugin>.vendor.canvas'`. canvas.nvim has no
+release tag yet, so the command follows the `master` branch, and
+`nvim-bundle update canvas` moves the vendored file to the branch's newest
+commit.
+
+Without nvim-bundle, installation means making `require 'canvas'` resolve from
+a checkout, in one of the following two ways.
 
 **Add the checkout to the Lua module path.** This works for any LuaJIT process.
 
