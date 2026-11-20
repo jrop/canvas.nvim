@@ -1,9 +1,0 @@
-return {
-  include = {
-    'lua/canvas$',
-    'lua/canvas/color$',
-    'lua/canvas/font$',
-    'lua/canvas/math$',
-  },
-  tick = true,
-}

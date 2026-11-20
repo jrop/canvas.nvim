@@ -1,17 +1,18 @@
 --[[
 Canvas - a glowing Neovim mark with bitmap text
 
-Open this file and run :luafile % in Neovim 0.13 nightly on a terminal with
+Open this file and run :luafile % in Neovim 0.10 or newer, on a terminal with
 Kitty graphics support (kitty, Ghostty, or WezTerm). The example adds this
-checkout to the module path, paints the mark into a canvas, and hands each
-encoded frame to vim.ui.img.
+checkout to the module path, paints the mark into a canvas sized to the
+terminal's cells, and hands each encoded frame to img.nvim, vendored in
+lua/canvas/vendor/img.lua, which places it in the demo's window.
 
-The mark is a 3D wireframe seen through the canvas camera: it sways on its own,
-and the pointer nudges the yaw and pitch. Every edge is drawn as a chain of soft
-additive dots, so the light accumulates along the frame instead of overwriting
-it. The "Neovim" caption is drawn with the canvas bitmap font. Canvas itself does
-not depend on Neovim or on an image backend; vim.ui.img supplies this demo's
-placement step.
+The mark is a 3D wireframe projected by a small camera defined below: it sways
+on its own, and the pointer nudges the yaw and pitch. Every edge is stroked
+twice in additive mode, a wide translucent halo and a bright core, so the light
+accumulates where edges cross instead of overwriting. The "Neovim" caption is
+drawn with the built-in bitmap font. Canvas itself has no image backend; img.nvim
+supplies this demo's placement step.
 --]]
 
 -- `:luafile` normally names the chunk `@/abs/path`, but a runner that executes
@@ -26,28 +27,15 @@ if root ~= '' then
   package.path = ('%s/lua/?.lua;%s/lua/?/init.lua;%s'):format(root, root, package.path)
 end
 
-local Canvas = require 'canvas'
-local Color = Canvas.Color
+local Img = require 'canvas.vendor.img'
+local canvas = require 'canvas'
+local color = canvas.color
 
--- `_supported` is the terminal query used by `:checkhealth vim.health`. The
--- public API has no non-blocking check, and a terminal that ignores Kitty
--- graphics would leave an empty tab with no explanation. A custom backend may
--- omit `_supported`, in which case the demo trusts it to handle `set`/`del`.
-if not vim.ui.img then
-  vim.notify('examples/canvas.lua needs Neovim 0.13 with vim.ui.img', vim.log.levels.WARN)
+-- A terminal that ignores Kitty graphics would leave an empty tab with no
+-- explanation, so ask first; the probe blocks for up to a second.
+if not Img.available() then
+  vim.notify('examples/canvas.lua needs a terminal with Kitty graphics', vim.log.levels.WARN)
   return
-end
-
-if vim.ui.img._supported then
-  local supported, reason = vim.ui.img._supported()
-  if not supported then
-    vim.notify(
-      'examples/canvas.lua needs Neovim 0.13 and a Kitty-graphics terminal'
-        .. (reason and (': ' .. reason) or ''),
-      vim.log.levels.WARN
-    )
-    return
-  end
 end
 
 local TEXT = 'Neovim'
@@ -83,38 +71,59 @@ local DEPTH_VERTICES = { 1, 3, 6, 7, 9, 10, 12, 14 }
 local HALF_DEPTH = 0.18
 local HALF_EXTENT = 0.70
 
---- Draw one projected 3D segment as a chain of soft additive dots.
----
---- The dots, rather than a plain line, are what produce the halo. `add` keeps
---- the color at full intensity and grows alpha, so the center saturates while
---- the falloff fades into the background. Nearer edges are brighter, because
---- that is the only depth cue a wireframe has.
---- @param c canvas.Canvas
---- @param camera canvas.Camera
+--- A pinhole camera orbiting the origin: it turns the world by `yaw` about
+--- the vertical axis and `pitch` about the horizontal one, then looks at it
+--- from `distance` away. World space has +y up; the canvas has +y down, so the
+--- projection flips y once here.
+--- @param yaw number
+--- @param pitch number
+--- @param distance number
+--- @param focal number Focal length in pixels.
+--- @param cx number Screen x of the view center.
+--- @param cy number Screen y of the view center.
+--- @return fun(p: [number, number, number]): number?, number?, number
+local function camera(yaw, pitch, distance, focal, cx, cy)
+  local cyw, syw = math.cos(yaw), math.sin(yaw)
+  local cp, sp = math.cos(pitch), math.sin(pitch)
+  return function(p)
+    local x, y, z = p[1], p[2], p[3]
+    x, z = x * cyw + z * syw, -x * syw + z * cyw
+    y, z = y * cp - z * sp, y * sp + z * cp
+    local depth = distance - z
+    -- A point at or behind the eye would mirror through the center.
+    if depth <= 0.05 then return nil, nil, 0 end
+    return cx + x * focal / depth, cy - y * focal / depth, depth
+  end
+end
+
+--- Stroke one projected 3D edge as light: a wide, faint halo under a narrow,
+--- bright core, both added rather than painted over, so crossings brighten.
+--- Nearer edges are brighter, because that is the only depth cue a wireframe
+--- has.
+--- @param c canvas.Image
+--- @param project fun(p: [number, number, number]): number?, number?, number
 --- @param a [number, number, number]
 --- @param b [number, number, number]
---- @param oy number Vertical offset from the canvas center to the mark center.
---- @param r number
---- @param g number
---- @param bl number
+--- @param tint canvas.Color
 --- @param strength number
-local function draw_edge(c, camera, a, b, oy, r, g, bl, strength)
-  local ax, ay, adep = camera:project(a[1], a[2], a[3])
-  local bx, by, bdep = camera:project(b[1], b[2], b[3])
+local function draw_edge(c, project, a, b, tint, strength)
+  local ax, ay, adep = project(a)
+  local bx, by, bdep = project(b)
   if not ax or not ay or not bx or not by then return end
-  ay, by = ay + oy, by + oy
-
   local near = math.max(0.12, math.min(1, 3.2 / ((adep + bdep) * 0.5)))
-  local s = strength * near
-  local color = Color.rgb(r * s * 0.8, g * s * 0.8, bl * s * 0.8)
-
-  local dx, dy = bx - ax, by - ay
-  local steps = math.max(1, math.floor(math.sqrt(dx * dx + dy * dy) / 1.3))
-  local radius = math.max(1.6, c.h * 0.018)
-  for i = 0, steps do
-    local t = i / steps
-    c:splat(ax + dx * t, ay + dy * t, radius, color, s)
-  end
+  local s = math.min(1, strength * near)
+  local edge = canvas.path():move_to(ax, ay):line_to(bx, by)
+  local glow = math.max(3, c.h * 0.05)
+  c:stroke_path(
+    edge,
+    color.rgb(tint.r, tint.g, tint.b, 70 * s),
+    { width = glow, cap = 'round', mode = 'add' }
+  )
+  c:stroke_path(
+    edge,
+    color.rgb(tint.r, tint.g, tint.b, 255 * s),
+    { width = 1.4, cap = 'round', mode = 'add' }
+  )
 end
 
 --- @class ExampleState
@@ -127,50 +136,42 @@ end
 --- @field alive boolean False after the tab closes; the timer checks it.
 --- @field timer? uv.uv_timer_t
 --- @field prev_mousemoveevent boolean The option's value before the demo set it.
---- @field image_id? integer Placement id of the current frame.
 --- @field png? string Last encoded frame.
 
 --- Paint one frame: the rotated mark above, the static caption below.
---- @param c canvas.Canvas
+--- @param c canvas.Image
 --- @param state ExampleState
 local function draw(c, state)
-  -- A transparent clear lets the terminal background show through, so the mark
+  -- A transparent fill lets the terminal background show through, so the mark
   -- reads as light on the user's own theme rather than on a black card.
-  c:clear(Color.rgb(0, 0, 0, 0))
+  c:fill(color.TRANSPARENT)
 
   local scale = math.max(1, math.floor(c.w * 0.8 / (#TEXT * 8)))
-  local text_w, text_h = c:measure_text(TEXT, { scale = scale })
+  local _, text_h = canvas.font.default:measure(TEXT, { scale = scale })
   local margin = math.max(2, math.floor(c.h * 0.03))
-  local text_x = math.floor((c.w - text_w) / 2)
   local text_y = c.h - text_h - margin
+  local center = (margin + text_y - margin * 2) / 2
 
-  -- The camera projects around the canvas center, so shift the mark up by the
-  -- difference between the canvas center and the middle of the caption-free area.
-  local gap = margin * 2
-  local area_top, area_bottom = margin, text_y - gap
-  local center = (area_top + area_bottom) / 2
-  local oy = center - c.h / 2
-
-  -- A wide, very dim dot behind the wireframe is the ambient bloom.
-  c:splat(c.w / 2, center, c.h * 0.34, Color.rgb(40, 120, 75), 0.14)
+  -- A wide, dim radial glow behind the wireframe is the ambient bloom.
+  local bloom = c.h * 0.34
+  c:fill_path(canvas.path():circle(c.w / 2, center, bloom), function(_, _, u, v)
+    local d = math.sqrt((u - 0.5) ^ 2 + (v - 0.5) ^ 2) * 2
+    return 40, 120, 75, 36 * (1 - d) ^ 2
+  end, { mode = 'add' })
 
   -- Idle sway keeps the mark alive; the pointer target is already smoothed by
   -- the frame loop, so this only adds the continuous oscillation on top.
   local yaw = state.yaw + math.sin(state.t * 0.55) * 0.18
   local pitch = state.pitch + math.sin(state.t * 0.8) * 0.03
-  local Vec3 = c.Math.Vec3
-  local camera = c.camera:reset():rotate(-yaw, Vec3.Y):rotate(-pitch, Vec3.X):translate(0, 0, 3.0)
+  local project = camera(yaw, pitch, 3.0, c.h * 1.25, c.w / 2, center)
 
-  -- Build the letter in world space and let the camera project it. Coordinates
-  -- stay in world units, because mixing pixel coordinates with the camera is the
-  -- classic way to project every edge behind the eye and render nothing.
   local count = #OUTLINE
   --- @type [number, number, number][]
   local front = {}
   --- @type [number, number, number][]
   local back = {}
   for i = 1, count do
-    local p = assert(OUTLINE[i])
+    local p = OUTLINE[i]
     local x = (p[1] - 0.5) * 2 * HALF_EXTENT
     local y = (p[2] - 0.5) * 2 * HALF_EXTENT
     front[i] = { x, y, HALF_DEPTH }
@@ -179,14 +180,14 @@ local function draw(c, state)
 
   -- The two faces differ in color so the frame separates visually when seen at
   -- an angle: the front is Neovim green, the back a cooler blue.
+  local front_tint, back_tint = color.rgb(110, 240, 150), color.rgb(60, 120, 230)
   for i = 1, count do
     local j = i % count + 1
-    draw_edge(c, camera, assert(front[i]), assert(front[j]), oy, 110, 240, 150, 1.0)
-    draw_edge(c, camera, assert(back[i]), assert(back[j]), oy, 60, 120, 230, 0.45)
+    draw_edge(c, project, back[i], back[j], back_tint, 0.45)
+    draw_edge(c, project, front[i], front[j], front_tint, 1.0)
   end
-
   for _, i in ipairs(DEPTH_VERTICES) do
-    draw_edge(c, camera, assert(front[i]), assert(back[i]), oy, 120, 190, 210, 0.35)
+    draw_edge(c, project, front[i], back[i], color.rgb(120, 190, 210), 0.35)
   end
 
   -- Ignition sweep: a bright pulse runs around the front outline, so even a
@@ -195,10 +196,10 @@ local function draw(c, state)
   for offset = 0, 2 do
     local i = (lit + offset - 1) % count + 1
     local j = i % count + 1
-    draw_edge(c, camera, assert(front[i]), assert(front[j]), oy, 210, 255, 220, 1.1)
+    draw_edge(c, project, front[i], front[j], color.rgb(210, 255, 220), 1.1)
   end
 
-  c:text(text_x, text_y, TEXT, Color.rgb(205, 245, 220), { scale = scale })
+  c:text(TEXT, c.w / 2, text_y, color.rgb(205, 245, 220), { scale = scale, align = 'center' })
 end
 
 -- Close a previous run before opening another tab. The timer, the mouse option,
@@ -207,8 +208,6 @@ local previous = _G.__canvas_example
 local previous_tab = previous and previous.tab or nil
 if previous then previous.stop() end
 
--- A terminal cell is about twice as tall as it is wide, so twice as many
--- columns as rows leaves the image's pixels looking square on screen.
 vim.cmd 'tabnew'
 if previous_tab and vim.api.nvim_tabpage_is_valid(previous_tab) then
   vim.cmd(('%dtabclose'):format(vim.api.nvim_tabpage_get_number(previous_tab)))
@@ -229,27 +228,25 @@ vim.wo[win].fillchars = 'eob: '
 
 local win_h = vim.api.nvim_win_get_height(win)
 local win_w = vim.api.nvim_win_get_width(win)
+local cw, ch = Img.cell_size()
+-- Cells are taller than they are wide, so a square on screen spans `ch / cw`
+-- times as many columns as rows.
+local aspect = ch / cw
 local cells_h = math.max(8, math.min(20, win_h - 2))
-cells_h = math.max(1, math.min(cells_h, math.floor((win_w - 2) / 2)))
-local cells_w = cells_h * 2
+cells_h = math.max(1, math.min(cells_h, math.floor((win_w - 2) / aspect)))
+local cells_w = math.max(1, math.floor(cells_h * aspect + 0.5))
 
--- `vim.ui.img` positions are 1-based screen cells. `screenpos` names the first
--- text cell of the window, so the placement follows the tabline and any window
--- decorations instead of assuming the window starts at the screen origin.
-local origin = vim.fn.screenpos(win, 1, 1)
-local row = origin.row + math.max(0, math.floor((win_h - cells_h) / 2))
-local col = origin.col + math.max(0, math.floor((win_w - cells_w) / 2))
+-- A window image is placed at a 0-based offset inside the window's text area,
+-- so img follows the window wherever the layout moves it.
+local row = math.max(0, math.floor((win_h - cells_h) / 2))
+local col = math.max(0, math.floor((win_w - cells_w) / 2))
 
--- 3x6 pixels per cell: the x factor is half the y factor, so the canvas pixels
--- come out square once the terminal stretches the image over the cell block.
-local c = Canvas.new(cells_w * 3, cells_h * 6)
-local image_opts = {
-  row = row,
-  col = col,
-  width = cells_w,
-  height = cells_h,
-  zindex = 50,
-}
+-- Exactly the block's pixels, so the terminal shows the frame unscaled and
+-- its edges and text stay sharp.
+local c = canvas.image(cells_w * cw, cells_h * ch)
+-- img removes the placement while the window's tab is not current and puts it
+-- back on return, and deletes the image when the buffer is wiped.
+local image = Img.window { win = win, bufnr = buf }
 
 --- @type ExampleState
 local state = {
@@ -262,22 +259,22 @@ local state = {
   alive = true,
   timer = nil,
   prev_mousemoveevent = vim.o.mousemoveevent,
-  image_id = nil,
   png = nil,
 }
 
---- Remove the current frame from the terminal without stopping the animation.
-local function hide()
-  if not state.image_id then return end
-  vim.ui.img.del(state.image_id)
-  state.image_id = nil
-end
-
---- Put the last encoded frame back on screen when the demo's tab is current.
-local function show()
-  if not state.alive or not state.png or state.image_id then return end
-  if vim.api.nvim_get_current_tabpage() ~= tab then return end
-  state.image_id = vim.ui.img.set(state.png, image_opts)
+--- Show an encoded frame. img uploads it under a new id and deletes the old
+--- frame only once the new one is placed, so the swap never shows a gap.
+--- @param png string
+local function show(png)
+  state.png = png
+  image:update {
+    src = Img.png(png),
+    row = row,
+    col = col,
+    width = cells_w,
+    height = cells_h,
+    zindex = 50,
+  }
 end
 
 --- Stop the animation, remove the image, and restore the mouse option.
@@ -292,7 +289,7 @@ local function stop()
     pcall(state.timer.close, state.timer)
     state.timer = nil
   end
-  hide()
+  image:delete()
   local active = _G.__canvas_example
   if active and active.stop == stop then rawset(_G, '__canvas_example', nil) end
   pcall(vim.api.nvim_del_augroup_by_name, 'CanvasExample')
@@ -305,12 +302,6 @@ vim.api.nvim_create_autocmd('WinClosed', {
   once = true,
   callback = stop,
 })
-
--- `vim.ui.img` placements are screen-global, unlike a window-scoped image, so
--- the demo removes its image when another tab becomes current and restores it on
--- return.
-vim.api.nvim_create_autocmd('TabLeave', { group = group, callback = hide })
-vim.api.nvim_create_autocmd('TabEnter', { group = group, callback = show })
 
 _G.__canvas_example = { stop = stop, tab = tab }
 
@@ -326,22 +317,23 @@ vim.o.mousemoveevent = true
 local function poll_mouse()
   local ok, mouse = pcall(vim.fn.getmousepos)
   if not ok or not mouse or mouse.winid ~= win then return end
-  local x = (mouse.screencol - col) / math.max(1, cells_w - 1)
-  local y = (mouse.screenrow - row) / math.max(1, cells_h - 1)
+  -- `wincol` and `winrow` are 1-based within the window, and the window has no
+  -- number or sign column, so they line up with the image's 0-based offset.
+  local x = (mouse.wincol - 1 - col) / math.max(1, cells_w - 1)
+  local y = (mouse.winrow - 1 - row) / math.max(1, cells_h - 1)
   if x < 0 or x > 1 or y < 0 or y > 1 then return end
   state.mx, state.my = x, y
 end
 
 draw(c, state)
-state.png = c:png()
-show()
+show(canvas.png.encode(c))
 
 --- Draw and transmit one frame.
 local function frame()
   if not state.alive then return end
   if not vim.api.nvim_win_is_valid(win) then return stop() end
-  -- `hide` removed the image when another tab became current, so there is
-  -- nothing to animate until this tab is current again.
+  -- img hides the image while another tab is current, so drawing a frame then
+  -- would be wasted work.
   if vim.api.nvim_get_current_tabpage() ~= tab then return end
 
   local now = vim.uv.hrtime() / 1e9
@@ -358,16 +350,10 @@ local function frame()
   state.pitch = state.pitch + (0.15 + (state.my - 0.5) * 0.36 - state.pitch) * ease
 
   draw(c, state)
-  local png = c:png()
+  local png = canvas.png.encode(c)
+  -- A still frame would upload the same pixels again.
   if png == state.png then return end
-  state.png = png
-
-  -- `vim.ui.img.set` with bytes creates a new placement; placing the new frame
-  -- before deleting the old one keeps the previous frame on screen during the
-  -- swap.
-  local new_id = vim.ui.img.set(png, image_opts)
-  if state.image_id then vim.ui.img.del(state.image_id) end
-  state.image_id = new_id
+  show(png)
 end
 
 local period = math.floor(1000 / FPS)

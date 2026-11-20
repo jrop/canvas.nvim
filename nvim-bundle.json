@@ -1,0 +1,19 @@
+{
+  "dependencies": {},
+  "dev_dependencies": {
+    "img": {
+      "entry": "img",
+      "exclude": [
+        "img/vendor/test.lua"
+      ],
+      "ref": "v0.2.0",
+      "repo": "jrop/img.nvim"
+    },
+    "test": {
+      "entry": "test",
+      "ref": "v0.4.3",
+      "repo": "jrop/test.nvim"
+    }
+  },
+  "name": "canvas"
+}

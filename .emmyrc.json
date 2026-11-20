@@ -1,13 +1,21 @@
 {
   "$schema": "https://raw.githubusercontent.com/EmmyLuaLs/emmylua-analyzer-rust/refs/heads/main/crates/emmylua_code_analysis/resources/schema.json",
   "diagnostics": {
-    "disable": ["access-invisible", "redefined-local", "unnecessary-if"]
+    "disable": [
+      "access-invisible",
+      "redefined-local",
+      "unnecessary-if"
+    ]
   },
   "runtime": {
     "version": "LuaJIT"
   },
   "workspace": {
-    "ignoreDir": [".prefix", "examples"],
-    "library": ["library/busted"]
+    "library": [
+      "$VIMRUNTIME"
+    ]
+  },
+  "strict": {
+    "arrayIndex": false
   }
 }

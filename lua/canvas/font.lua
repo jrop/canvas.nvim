@@ -1,120 +1,357 @@
---- 8x8 monochrome bitmap font for printable ASCII.
+--- Bitmap fonts: the built-in 8x8 font, a loader for BDF files, and text
+--- layout.
 ---
---- Source: Daniel Hepper, `font8x8_basic.h` (public domain), based on
---- Marcel Sondaar / IBM public-domain VGA fonts.
---- https://github.com/dhepper/font8x8
+--- BDF is the plain-text bitmap format of X11, and it is what most free bitmap
+--- fonts with wide Unicode coverage ship as (Terminus, Spleen, GNU Unifont),
+--- so loading it is what lets text go beyond ASCII without a rasterizer for
+--- outline fonts.
 ---
---- Each glyph is eight row masks. Bit 0 is the leftmost pixel, so
---- `row & (1 << column)` selects a set pixel.
+--- Layout lives on the font because every position in it comes from the
+--- font's advances, offsets, and line height. Measuring returns the size of
+--- that layout and `Image:text` draws it, so a measured box always contains
+--- what is drawn: the two cannot disagree about a missing glyph, a trailing
+--- newline, or where spacing goes.
+
+local Path = require 'canvas.path'
+local bit = require 'bit'
+local drawing = require 'canvas.drawing'
+local options = require 'canvas.options'
+
+local M = {}
+
+--- One glyph's bitmap and placement. Rows are integers whose highest of `w`
+--- bits is the leftmost pixel, the order BDF stores them in.
+--- @class canvas.Glyph
+--- @field w integer Bitmap width in pixels.
+--- @field h integer Bitmap height in pixels.
+--- @field x integer Left offset of the bitmap from the pen position.
+--- @field y integer Top offset of the bitmap from the top of the line.
+--- @field advance integer Pen movement after the glyph.
+--- @field rows integer[]
 
 --- @class canvas.Font
---- @field width integer Glyph cell width in pixels.
---- @field height integer Glyph cell height in pixels.
---- @field advance integer Pixels from one glyph origin to the next.
---- @field glyphs table<integer, integer[]> Glyph rows keyed by byte code.
+--- @field height integer Line height: ascent plus descent.
+--- @field ascent integer Pixels from the top of the line to the baseline.
+--- @field glyphs table<integer, canvas.Glyph> Keyed by Unicode code point.
+local Font = {}
+Font.__index = Font
 
-local glyphs = {
-  [32] = { 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 }, -- space
-  [33] = { 0x18, 0x3C, 0x3C, 0x18, 0x18, 0x00, 0x18, 0x00 }, -- !
-  [34] = { 0x36, 0x36, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 }, -- double quote
-  [35] = { 0x36, 0x36, 0x7F, 0x36, 0x7F, 0x36, 0x36, 0x00 }, -- #
-  [36] = { 0x0C, 0x3E, 0x03, 0x1E, 0x30, 0x1F, 0x0C, 0x00 }, -- $
-  [37] = { 0x00, 0x63, 0x33, 0x18, 0x0C, 0x66, 0x63, 0x00 }, -- %
-  [38] = { 0x1C, 0x36, 0x1C, 0x6E, 0x3B, 0x33, 0x6E, 0x00 }, -- &
-  [39] = { 0x06, 0x06, 0x03, 0x00, 0x00, 0x00, 0x00, 0x00 }, -- single quote
-  [40] = { 0x18, 0x0C, 0x06, 0x06, 0x06, 0x0C, 0x18, 0x00 }, -- (
-  [41] = { 0x06, 0x0C, 0x18, 0x18, 0x18, 0x0C, 0x06, 0x00 }, -- )
-  [42] = { 0x00, 0x66, 0x3C, 0xFF, 0x3C, 0x66, 0x00, 0x00 }, -- *
-  [43] = { 0x00, 0x0C, 0x0C, 0x3F, 0x0C, 0x0C, 0x00, 0x00 }, -- +
-  [44] = { 0x00, 0x00, 0x00, 0x00, 0x00, 0x0C, 0x0C, 0x06 }, -- ,
-  [45] = { 0x00, 0x00, 0x00, 0x3F, 0x00, 0x00, 0x00, 0x00 }, -- -
-  [46] = { 0x00, 0x00, 0x00, 0x00, 0x00, 0x0C, 0x0C, 0x00 }, -- .
-  [47] = { 0x60, 0x30, 0x18, 0x0C, 0x06, 0x03, 0x01, 0x00 }, -- /
-  [48] = { 0x3E, 0x63, 0x73, 0x7B, 0x6F, 0x67, 0x3E, 0x00 }, -- 0
-  [49] = { 0x0C, 0x0E, 0x0C, 0x0C, 0x0C, 0x0C, 0x3F, 0x00 }, -- 1
-  [50] = { 0x1E, 0x33, 0x30, 0x1C, 0x06, 0x33, 0x3F, 0x00 }, -- 2
-  [51] = { 0x1E, 0x33, 0x30, 0x1C, 0x30, 0x33, 0x1E, 0x00 }, -- 3
-  [52] = { 0x38, 0x3C, 0x36, 0x33, 0x7F, 0x30, 0x78, 0x00 }, -- 4
-  [53] = { 0x3F, 0x03, 0x1F, 0x30, 0x30, 0x33, 0x1E, 0x00 }, -- 5
-  [54] = { 0x1C, 0x06, 0x03, 0x1F, 0x33, 0x33, 0x1E, 0x00 }, -- 6
-  [55] = { 0x3F, 0x33, 0x30, 0x18, 0x0C, 0x0C, 0x0C, 0x00 }, -- 7
-  [56] = { 0x1E, 0x33, 0x33, 0x1E, 0x33, 0x33, 0x1E, 0x00 }, -- 8
-  [57] = { 0x1E, 0x33, 0x33, 0x3E, 0x30, 0x18, 0x0E, 0x00 }, -- 9
-  [58] = { 0x00, 0x0C, 0x0C, 0x00, 0x00, 0x0C, 0x0C, 0x00 }, -- :
-  [59] = { 0x00, 0x0C, 0x0C, 0x00, 0x00, 0x0C, 0x0C, 0x06 }, -- ;
-  [60] = { 0x18, 0x0C, 0x06, 0x03, 0x06, 0x0C, 0x18, 0x00 }, -- <
-  [61] = { 0x00, 0x00, 0x3F, 0x00, 0x00, 0x3F, 0x00, 0x00 }, -- =
-  [62] = { 0x06, 0x0C, 0x18, 0x30, 0x18, 0x0C, 0x06, 0x00 }, -- >
-  [63] = { 0x1E, 0x33, 0x30, 0x18, 0x0C, 0x00, 0x0C, 0x00 }, -- ?
-  [64] = { 0x3E, 0x63, 0x7B, 0x7B, 0x7B, 0x03, 0x1E, 0x00 }, -- @
-  [65] = { 0x0C, 0x1E, 0x33, 0x33, 0x3F, 0x33, 0x33, 0x00 }, -- A
-  [66] = { 0x3F, 0x66, 0x66, 0x3E, 0x66, 0x66, 0x3F, 0x00 }, -- B
-  [67] = { 0x3C, 0x66, 0x03, 0x03, 0x03, 0x66, 0x3C, 0x00 }, -- C
-  [68] = { 0x1F, 0x36, 0x66, 0x66, 0x66, 0x36, 0x1F, 0x00 }, -- D
-  [69] = { 0x7F, 0x46, 0x16, 0x1E, 0x16, 0x46, 0x7F, 0x00 }, -- E
-  [70] = { 0x7F, 0x46, 0x16, 0x1E, 0x16, 0x06, 0x0F, 0x00 }, -- F
-  [71] = { 0x3C, 0x66, 0x03, 0x03, 0x73, 0x66, 0x7C, 0x00 }, -- G
-  [72] = { 0x33, 0x33, 0x33, 0x3F, 0x33, 0x33, 0x33, 0x00 }, -- H
-  [73] = { 0x1E, 0x0C, 0x0C, 0x0C, 0x0C, 0x0C, 0x1E, 0x00 }, -- I
-  [74] = { 0x78, 0x30, 0x30, 0x30, 0x33, 0x33, 0x1E, 0x00 }, -- J
-  [75] = { 0x67, 0x66, 0x36, 0x1E, 0x36, 0x66, 0x67, 0x00 }, -- K
-  [76] = { 0x0F, 0x06, 0x06, 0x06, 0x46, 0x66, 0x7F, 0x00 }, -- L
-  [77] = { 0x63, 0x77, 0x7F, 0x7F, 0x6B, 0x63, 0x63, 0x00 }, -- M
-  [78] = { 0x63, 0x67, 0x6F, 0x7B, 0x73, 0x63, 0x63, 0x00 }, -- N
-  [79] = { 0x1C, 0x36, 0x63, 0x63, 0x63, 0x36, 0x1C, 0x00 }, -- O
-  [80] = { 0x3F, 0x66, 0x66, 0x3E, 0x06, 0x06, 0x0F, 0x00 }, -- P
-  [81] = { 0x1E, 0x33, 0x33, 0x33, 0x3B, 0x1E, 0x38, 0x00 }, -- Q
-  [82] = { 0x3F, 0x66, 0x66, 0x3E, 0x36, 0x66, 0x67, 0x00 }, -- R
-  [83] = { 0x1E, 0x33, 0x07, 0x0E, 0x38, 0x33, 0x1E, 0x00 }, -- S
-  [84] = { 0x3F, 0x2D, 0x0C, 0x0C, 0x0C, 0x0C, 0x1E, 0x00 }, -- T
-  [85] = { 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x3F, 0x00 }, -- U
-  [86] = { 0x33, 0x33, 0x33, 0x33, 0x33, 0x1E, 0x0C, 0x00 }, -- V
-  [87] = { 0x63, 0x63, 0x63, 0x6B, 0x7F, 0x77, 0x63, 0x00 }, -- W
-  [88] = { 0x63, 0x63, 0x36, 0x1C, 0x1C, 0x36, 0x63, 0x00 }, -- X
-  [89] = { 0x33, 0x33, 0x33, 0x1E, 0x0C, 0x0C, 0x1E, 0x00 }, -- Y
-  [90] = { 0x7F, 0x63, 0x31, 0x18, 0x4C, 0x66, 0x7F, 0x00 }, -- Z
-  [91] = { 0x1E, 0x06, 0x06, 0x06, 0x06, 0x06, 0x1E, 0x00 }, -- [
-  [92] = { 0x03, 0x06, 0x0C, 0x18, 0x30, 0x60, 0x40, 0x00 }, -- backslash
-  [93] = { 0x1E, 0x18, 0x18, 0x18, 0x18, 0x18, 0x1E, 0x00 }, -- ]
-  [94] = { 0x08, 0x1C, 0x36, 0x63, 0x00, 0x00, 0x00, 0x00 }, -- ^
-  [95] = { 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xFF }, -- _
-  [96] = { 0x0C, 0x0C, 0x18, 0x00, 0x00, 0x00, 0x00, 0x00 }, -- `
-  [97] = { 0x00, 0x00, 0x1E, 0x30, 0x3E, 0x33, 0x6E, 0x00 }, -- a
-  [98] = { 0x07, 0x06, 0x06, 0x3E, 0x66, 0x66, 0x3B, 0x00 }, -- b
-  [99] = { 0x00, 0x00, 0x1E, 0x33, 0x03, 0x33, 0x1E, 0x00 }, -- c
-  [100] = { 0x38, 0x30, 0x30, 0x3E, 0x33, 0x33, 0x6E, 0x00 }, -- d
-  [101] = { 0x00, 0x00, 0x1E, 0x33, 0x3F, 0x03, 0x1E, 0x00 }, -- e
-  [102] = { 0x1C, 0x36, 0x06, 0x0F, 0x06, 0x06, 0x0F, 0x00 }, -- f
-  [103] = { 0x00, 0x00, 0x6E, 0x33, 0x33, 0x3E, 0x30, 0x1F }, -- g
-  [104] = { 0x07, 0x06, 0x36, 0x6E, 0x66, 0x66, 0x67, 0x00 }, -- h
-  [105] = { 0x0C, 0x00, 0x0E, 0x0C, 0x0C, 0x0C, 0x1E, 0x00 }, -- i
-  [106] = { 0x30, 0x00, 0x30, 0x30, 0x30, 0x33, 0x33, 0x1E }, -- j
-  [107] = { 0x07, 0x06, 0x66, 0x36, 0x1E, 0x36, 0x67, 0x00 }, -- k
-  [108] = { 0x0E, 0x0C, 0x0C, 0x0C, 0x0C, 0x0C, 0x1E, 0x00 }, -- l
-  [109] = { 0x00, 0x00, 0x33, 0x7F, 0x7F, 0x6B, 0x63, 0x00 }, -- m
-  [110] = { 0x00, 0x00, 0x1F, 0x33, 0x33, 0x33, 0x33, 0x00 }, -- n
-  [111] = { 0x00, 0x00, 0x1E, 0x33, 0x33, 0x33, 0x1E, 0x00 }, -- o
-  [112] = { 0x00, 0x00, 0x3B, 0x66, 0x66, 0x3E, 0x06, 0x0F }, -- p
-  [113] = { 0x00, 0x00, 0x6E, 0x33, 0x33, 0x3E, 0x30, 0x78 }, -- q
-  [114] = { 0x00, 0x00, 0x3B, 0x6E, 0x66, 0x06, 0x0F, 0x00 }, -- r
-  [115] = { 0x00, 0x00, 0x3E, 0x03, 0x1E, 0x30, 0x1F, 0x00 }, -- s
-  [116] = { 0x08, 0x0C, 0x3E, 0x0C, 0x0C, 0x2C, 0x18, 0x00 }, -- t
-  [117] = { 0x00, 0x00, 0x33, 0x33, 0x33, 0x33, 0x6E, 0x00 }, -- u
-  [118] = { 0x00, 0x00, 0x33, 0x33, 0x33, 0x1E, 0x0C, 0x00 }, -- v
-  [119] = { 0x00, 0x00, 0x63, 0x6B, 0x7F, 0x7F, 0x36, 0x00 }, -- w
-  [120] = { 0x00, 0x00, 0x63, 0x36, 0x1C, 0x36, 0x63, 0x00 }, -- x
-  [121] = { 0x00, 0x00, 0x33, 0x33, 0x33, 0x3E, 0x30, 0x1F }, -- y
-  [122] = { 0x00, 0x00, 0x3F, 0x19, 0x0C, 0x26, 0x3F, 0x00 }, -- z
-  [123] = { 0x38, 0x0C, 0x0C, 0x07, 0x0C, 0x0C, 0x38, 0x00 }, -- {
-  [124] = { 0x18, 0x18, 0x18, 0x00, 0x18, 0x18, 0x18, 0x00 }, -- |
-  [125] = { 0x07, 0x0C, 0x0C, 0x38, 0x0C, 0x0C, 0x07, 0x00 }, -- }
-  [126] = { 0x6E, 0x3B, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 }, -- ~
+--- @param v any
+--- @return boolean
+function M.is(v) return getmetatable(v) == Font end
+
+--- @param height integer
+--- @param ascent integer
+--- @param glyphs table<integer, canvas.Glyph>
+--- @return canvas.Font
+local function new_font(height, ascent, glyphs)
+  return setmetatable({ height = height, ascent = ascent, glyphs = glyphs }, Font)
+end
+
+--------------------------------------------------------------------------------
+-- Layout
+--------------------------------------------------------------------------------
+
+local REPLACEMENT = 0xFFFD
+
+--- The code point of the `len`-byte sequence at `i`, or nil when a
+--- continuation byte is missing or malformed.
+--- @param s string
+--- @param i integer
+--- @param len integer
+--- @return integer?
+local function sequence(s, i, len)
+  local cp = bit.band(s:byte(i), bit.lshift(1, 7 - len) - 1)
+  for k = 1, len - 1 do
+    local cc = s:byte(i + k)
+    if not cc or cc < 0x80 or cc > 0xBF then return nil end
+    cp = bit.bor(bit.lshift(cp, 6), cc - 0x80)
+  end
+  return cp
+end
+
+--- Decode UTF-8 into code points. A byte that does not start a well-formed
+--- sequence becomes U+FFFD on its own, so one bad byte costs one glyph rather
+--- than swallowing the characters after it.
+--- @param s string
+--- @return integer[]
+local function codepoints(s)
+  local out = {}
+  local i = 1
+  while i <= #s do
+    local c = s:byte(i)
+    -- The lead byte fixes the sequence length; 0x80..0xC1 and 0xF5..0xFF never
+    -- start a sequence.
+    local len = c < 0x80 and 1
+      or c >= 0xC2 and c <= 0xDF and 2
+      or c >= 0xE0 and c <= 0xEF and 3
+      or c >= 0xF0 and c <= 0xF4 and 4
+      or 0
+    local cp = len == 1 and c or len > 1 and sequence(s, i, len) or nil
+    out[#out + 1] = cp or REPLACEMENT
+    i = i + (cp and len or 1)
+  end
+  return out
+end
+
+--- What changes where glyphs go: the options `Font:_layout` reads.
+--- @type canvas.OptionSpec
+local LAYOUT_OPTIONS = {
+  scale = options.number { above = 0, default = 1 },
+  spacing = options.number { default = 0 },
+  -- Its default depends on the scale, so the layout fills it in.
+  line_height = options.number { above = 0 },
 }
 
-return {
-  name = 'font8x8',
-  width = 8,
-  height = 8,
-  advance = 8,
-  glyphs = glyphs,
-}
+--- Options that change where glyphs go.
+--- @class canvas.TextLayoutOpts
+--- @field scale? number Upscale per glyph pixel. A whole number keeps glyph pixels on whole pixels; a fraction antialiases their edges. Defaults to 1.
+--- @field spacing? number Extra pixels between glyphs on a line. Defaults to 0.
+--- @field line_height? number Pixels from one line's top to the next. Defaults to the scaled font height.
+
+--- One glyph placed in a text block.
+--- @class canvas.PlacedGlyph
+--- @field glyph canvas.Glyph
+--- @field x number Pen x, relative to the block's left edge.
+--- @field y number Top of the glyph's line, relative to the block's top edge.
+--- @field line integer 1-based line index.
+
+--- @class canvas.TextLayout
+--- @field placed canvas.PlacedGlyph[]
+--- @field widths number[] Width of each line.
+--- @field w number Block width: the widest line.
+--- @field h number Block height.
+--- @field scale number
+
+--- Place every glyph of `str` relative to the block's top-left corner.
+--- @param str string UTF-8.
+--- @param opts canvas.TextLayoutOpts Checked, with defaults filled in.
+--- @return canvas.TextLayout
+function Font:_layout(str, opts)
+  local scale = opts.scale --[[@as number]]
+  local spacing = opts.spacing --[[@as number]]
+  local line_height = opts.line_height or self.height * scale
+  local glyphs = self.glyphs
+  local fallback = glyphs[REPLACEMENT] or glyphs[63]
+
+  local placed, widths = {}, {} --- @type canvas.PlacedGlyph[], number[]
+  local line, pen, count = 1, 0.0, 0
+  local function end_line() widths[line] = count > 0 and pen - spacing or 0 end
+  for _, cp in ipairs(codepoints(str)) do
+    if cp == 10 then
+      end_line()
+      line, pen, count = line + 1, 0.0, 0
+    else
+      local g = glyphs[cp] or fallback
+      if g then
+        placed[#placed + 1] = { glyph = g, x = pen, y = (line - 1) * line_height, line = line }
+        pen = pen + g.advance * scale + spacing
+        count = count + 1
+      end
+    end
+  end
+  end_line()
+
+  local w = 0.0
+  for _, lw in ipairs(widths) do
+    w = math.max(w, lw)
+  end
+  return {
+    placed = placed,
+    widths = widths,
+    w = w,
+    h = (line - 1) * line_height + self.height * scale,
+    scale = scale,
+  }
+end
+
+--- What `Font:path` accepts: layout plus where the text sits around its anchor.
+--- @type canvas.OptionSpec
+M.PATH_OPTIONS = options.extend(LAYOUT_OPTIONS, {
+  align = options.enum({ 'left', 'center', 'right' }, 'left'),
+  valign = options.enum({ 'top', 'middle', 'bottom', 'baseline' }, 'top'),
+})
+
+--- Options for `Font:path`: layout plus where the text sits around its anchor.
+--- @class canvas.TextPathOpts: canvas.TextLayoutOpts
+--- @field align? 'left'|'center'|'right' Where each line sits relative to `x`. Defaults to `'left'`.
+--- @field valign? 'top'|'middle'|'bottom'|'baseline' Where the block sits relative to `y`; `'baseline'` puts the first line's baseline there. Defaults to `'top'`.
+
+--- What `img:text` accepts, and so what `Font:measure` accepts too. Its `font`
+--- default is filled in once the default font exists, below.
+--- @type canvas.OptionSpec
+M.TEXT_OPTIONS = options.extend(M.PATH_OPTIONS, drawing)
+
+--- @class canvas.TextOpts: canvas.TextPathOpts, canvas.DrawingOpts
+--- @field font? canvas.Font Defaults to `canvas.font.default`, the built-in 8x8 font.
+
+--- @param where string
+--- @param str any
+local function check_string(where, str)
+  if type(str) ~= 'string' then
+    error(('%s: str must be a string, got %s'):format(where, type(str)), 3)
+  end
+end
+
+--- The size of the box `str` occupies when drawn in this font.
+---
+--- It takes the same options as `img:text`, so one options table serves both,
+--- and reads only the ones that change the layout. The receiver is the font
+--- measured, so a `font` option is ignored.
+--- @param str string UTF-8.
+--- @param opts? canvas.TextOpts
+--- @return number w
+--- @return number h
+function Font:measure(str, opts)
+  check_string('font:measure', str)
+  local l = self:_layout(str, options.check(opts, M.TEXT_OPTIONS, 'font:measure'))
+  return l.w, l.h
+end
+
+--- The glyphs of `str` as a path: one rectangle per horizontal run of set
+--- glyph pixels. Without alignment options, `x, y` is the top-left corner of
+--- the first line.
+---
+--- Line positions are rounded to whole pixels, so text drawn without a
+--- transform covers whole pixels exactly and stays as sharp as the bitmap.
+--- Merging each run into one rectangle halves the fill cost of one square per
+--- pixel, and neighboring rectangles share edges that cancel when filled.
+--- @param str string UTF-8.
+--- @param x number
+--- @param y number
+--- @param opts? canvas.TextPathOpts
+--- @return canvas.Path
+function Font:path(str, x, y, opts)
+  check_string('font:path', str)
+  options.numbers('font:path', x, y)
+  return M.path(self, str, x, y, options.check(opts, M.PATH_OPTIONS, 'font:path'))
+end
+
+--- `Font:path` with its arguments already checked and its options' defaults
+--- filled in, for `img:text`, which checks its own.
+--- @param font canvas.Font
+--- @param str string
+--- @param x number
+--- @param y number
+--- @param opts canvas.TextPathOpts
+--- @return canvas.Path
+function M.path(font, str, x, y, opts)
+  local l = font:_layout(str, opts)
+  local s = l.scale
+  local top = y
+  if opts.valign == 'middle' then
+    top = y - l.h / 2
+  elseif opts.valign == 'bottom' then
+    top = y - l.h
+  elseif opts.valign == 'baseline' then
+    top = y - font.ascent * s
+  end
+  top = math.floor(top + 0.5)
+  local lefts = {} --- @type integer[]
+  for i, lw in ipairs(l.widths) do
+    local left = x
+    if opts.align == 'center' then
+      left = x - lw / 2
+    elseif opts.align == 'right' then
+      left = x - lw
+    end
+    lefts[i] = math.floor(left + 0.5)
+  end
+
+  local p = Path.new()
+  for _, placed in ipairs(l.placed) do
+    local g = placed.glyph
+    local gx = lefts[placed.line] + placed.x + g.x * s
+    local gy = top + placed.y + g.y * s
+    for row = 1, g.h do
+      local bits = g.rows[row] or 0
+      local col = 0
+      while col < g.w do
+        if bit.band(bits, bit.lshift(1, g.w - 1 - col)) ~= 0 then
+          local first = col
+          while col + 1 < g.w and bit.band(bits, bit.lshift(1, g.w - 2 - col)) ~= 0 do
+            col = col + 1
+          end
+          local x0, y0, w = gx + first * s, gy + (row - 1) * s, (col - first + 1) * s
+          p:_move(x0, y0):_line(x0 + w, y0):_line(x0 + w, y0 + s):_line(x0, y0 + s):_close()
+        end
+        col = col + 1
+      end
+    end
+  end
+  return p
+end
+
+--------------------------------------------------------------------------------
+-- Fonts
+--------------------------------------------------------------------------------
+
+--- @type canvas.Font
+M.default = (function()
+  local glyphs = {}
+  for code, rows in pairs(require 'canvas.font8x8') do
+    glyphs[code] = { w = 8, h = 8, x = 0, y = 0, advance = 8, rows = rows }
+  end
+  -- Capitals fill rows 1..7 and descenders reach row 8, so the baseline sits
+  -- 7 pixels down.
+  return new_font(8, 7, glyphs)
+end)()
+
+--- A whole number from a BDF field, or nil when it is missing.
+--- @param s string?
+--- @return integer?
+local function int(s)
+  local n = tonumber(s)
+  return n and math.floor(n)
+end
+
+--- Parse a BDF font.
+---
+--- Line metrics come from the `FONT_ASCENT` and `FONT_DESCENT` properties
+--- when present, and from the font bounding box otherwise. Glyphs without a
+--- Unicode encoding (`ENCODING -1`) are skipped.
+--- @param text string The contents of a `.bdf` file.
+--- @return canvas.Font
+function M.bdf(text)
+  if not text:match '^%s*STARTFONT' then error('font.bdf: not a BDF font', 2) end
+  local ascent = int(text:match '\nFONT_ASCENT%s+(-?%d+)')
+  local descent = int(text:match '\nFONT_DESCENT%s+(-?%d+)')
+  if not ascent or not descent then
+    local bh, by = text:match '\nFONTBOUNDINGBOX%s+%-?%d+%s+(%-?%d+)%s+%-?%d+%s+(%-?%d+)'
+    local h, yoff = int(bh), int(by)
+    if not h or not yoff then error('font.bdf: missing FONT_ASCENT and FONTBOUNDINGBOX', 2) end
+    ascent, descent = h + yoff, -yoff
+  end
+
+  local glyphs = {} --- @type table<integer, canvas.Glyph>
+  for block in text:gmatch 'STARTCHAR.-ENDCHAR' do
+    local code = int(block:match '\nENCODING%s+(-?%d+)')
+    local bw, bh, bx, by = block:match '\nBBX%s+(%d+)%s+(%d+)%s+(%-?%d+)%s+(%-?%d+)'
+    local w, h, xoff, yoff = int(bw), int(bh), int(bx), int(by)
+    if code and code >= 0 and w and h and xoff and yoff then
+      -- Rows are stored as integers, and `bit` works in 32 bits.
+      if w > 32 then error(('font.bdf: glyph %d is wider than 32 pixels'):format(code), 2) end
+      local bytes = math.ceil(w / 8)
+      local rows = {} --- @type integer[]
+      local bitmap = block:match '\nBITMAP%s*\n(.*)\nENDCHAR' or ''
+      for hex in bitmap:gmatch '%x+' do
+        -- Rows are padded to whole bytes on the right; shift the padding off.
+        rows[#rows + 1] =
+          bit.rshift(tonumber(hex:sub(1, bytes * 2), 16) --[[@as integer]], bytes * 8 - w)
+      end
+      glyphs[code] = {
+        w = w,
+        h = h,
+        x = xoff,
+        y = ascent - (h + yoff),
+        advance = int(block:match '\nDWIDTH%s+(-?%d+)') or w,
+        rows = rows,
+      }
+    end
+  end
+  return new_font(ascent + descent, ascent, glyphs)
+end
+
+M.TEXT_OPTIONS.font = options.instance(M.is, 'a font from canvas.font', M.default)
+
+return M

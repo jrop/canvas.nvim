@@ -1,0 +1,26 @@
+{
+  "dependencies": {
+    "img": {
+      "built_with": "0.5.2",
+      "commit": "d893dec54caf6e4f172576d9168dc2a49943b3ac",
+      "entry": "img",
+      "exclude": [
+        "img/vendor/test.lua"
+      ],
+      "kind": "tag",
+      "ref": "v0.2.0",
+      "sha256": "d8ec1a53003d4d78e8a9630170ed7a5002f717ec4c4cb4788da3fb373db08f30",
+      "source": "https://github.com/jrop/img.nvim"
+    },
+    "test": {
+      "built_with": "0.5.2",
+      "commit": "7a65c65efc7d3cbb71f284356c08ab843359a631",
+      "entry": "test",
+      "kind": "tag",
+      "ref": "v0.4.3",
+      "sha256": "1e0600e1575ea78762015bbc44201c7aa805796c60ae25e2a3c49c6172924384",
+      "source": "https://github.com/jrop/test.nvim"
+    }
+  },
+  "lock_version": 1
+}

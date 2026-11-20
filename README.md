@@ -1,110 +1,101 @@
 # canvas.nvim
 
-canvas.nvim is a pure-Lua RGBA pixel buffer that encodes itself as a PNG. An
-example of this is a drawing function that fills a 200×120 buffer with a disc
-and a caption, calls `png()`, and receives a complete PNG byte string; no
-ImageMagick process, image library, or temporary file is involved. Because the
-encoder is written in Lua, the same code runs on the LuaJIT that Neovim embeds,
-and the library modules never call the Neovim API.
+canvas.nvim is a pure-LuaJIT image library: it draws antialiased shapes and
+bitmap text into an RGBA buffer, and it encodes and decodes PNG without an image
+library, an external process, or a temporary file. An example of this is a
+plugin that draws a sparkline into a 200×40 image, calls `canvas.png.encode`,
+and hands the bytes to [img.nvim](https://github.com/jrop/img.nvim) to place in
+a window, in the same Lua call.
 
 The repository is a library, not a plugin. It is meant to be vendored into
-another Lua project with [nvim-bundle](#install-canvas), or placed on the Lua
-module path. The only runtime
-dependency is LuaJIT's `bit` library, which supplies the 32-bit operations used
-by CRC32 and the DEFLATE stream.
+another Lua project, or placed on the Lua module path. It needs LuaJIT, because
+it stores pixels in FFI byte arrays and uses the `bit` library; the LuaJIT that
+Neovim embeds is enough. Nothing else is required: when the host has a system zlib, which macOS and
+Linux distributions ship, PNG compression runs through it via the FFI, and
+otherwise through the library's own Lua implementation. The specs run on Neovim
+0.10.4, 0.11.7, 0.12.6, and nightly.
 
-This README follows the four Diátaxis modes. A tutorial teaches the library from
-a blank buffer; how-to guides solve specific tasks; the reference lists
+This README follows the four Diátaxis modes. A tutorial teaches the library
+from a blank image; how-to guides solve specific tasks; the reference lists
 signatures, defaults, and conventions; the explanation discusses why the design
-is the way it is. Each section keeps to one mode, so instructions do not hide
-among reference entries and rationale does not interrupt a recipe.
+is the way it is.
 
 | If you want to…                | Read                                         |
 | ------------------------------ | -------------------------------------------- |
-| Learn the library from scratch | [Tutorial](#tutorial-paint-and-save-a-frame) |
+| Learn the library from scratch | [Tutorial](#tutorial-draw-and-save-an-image) |
 | Solve a specific task          | [How-to guides](#how-to-guides)              |
 | Look up a signature or default | [Reference](#reference)                      |
 | Understand a design decision   | [Explanation](#explanation)                  |
 
-## Tutorial: paint and save a frame
+## Tutorial: draw and save an image
 
 _This section is learning-oriented: follow the steps from start to finish._
 
-This tutorial builds a 200×120 PNG from a blank buffer. It runs the script on
-Neovim's embedded LuaJIT, which supplies the `bit` library; the script itself
-uses no Neovim API, so any LuaJIT installation with `bit` would run it too.
+This tutorial builds a 200×120 PNG. It runs the script on Neovim's embedded
+LuaJIT; the script uses no Neovim API, so any LuaJIT would run it too.
 
 ### 1. Create the script
 
-From the repository root, create a file named `hello.lua` with the content
-below. The script creates an opaque dark buffer, draws one orange disc, and
-saves the encoded bytes to `hello.png`.
+From the repository root, create `hello.lua`. The script creates an opaque dark
+image, fills an orange disc, and writes the encoded bytes to `hello.png`.
 
 ```lua
 -- hello.lua
-local Canvas = require 'canvas'
-local Color = Canvas.Color
+local canvas = require 'canvas'
+local color = canvas.color
 
-local c = Canvas.new(200, 120, Color.rgb(4, 4, 12))
-c:disc(100, 60, 40, Color.rgb(255, 140, 40))
+local img = canvas.image(200, 120, '#04040c')
+img:fill_path(canvas.path():circle(100, 60, 40), '#ff8c28')
 
-local path = c:save('hello.png')
-print(('wrote %s (%d x %d)'):format(path, c.w, c.h))
+local f = assert(io.open('hello.png', 'wb'))
+f:write(canvas.png.encode(img))
+f:close()
 ```
+
+A color is a hex string or a table such as `color.rgb(255, 140, 40)`. Every
+channel, alpha included, runs 0..255, so `color.rgb(255, 0, 0, 128)` is
+half-transparent red, and an alpha of 0.5 is almost invisible.
 
 ### 2. Run the script
 
-Run Neovim with a clean user configuration and add this checkout to the
-runtimepath. Neovim's Lua loader searches the runtimepath for `lua/canvas.lua`,
-so `require 'canvas'` resolves without installing anything.
+Add this checkout to the runtimepath, so `require 'canvas'` finds
+`lua/canvas/init.lua`.
 
 ```sh
 nvim --clean --cmd "set runtimepath+=$PWD" -l hello.lua
 ```
 
-The command prints `wrote hello.png (200 x 120)` and leaves `hello.png` in the
-repository root. Open the file in any image viewer; the disc sits in the middle
-of a dark rectangle.
+Open `hello.png` in any image viewer. The disc sits in the middle of a dark
+rectangle, and its edge is smooth, because every edge pixel is covered in
+proportion to how much of it lies inside the circle.
 
-`save` is the file-writing convenience. `c:png()` returns the same bytes as a
-string, which is what you hand to an image backend instead of writing a file.
+### 3. Outline the disc and add a caption
 
-### 3. Add a caption
-
-Text is drawn after the disc so it appears on top. Replace the `c:disc(...)`
-line with the two drawing calls below; the rest of the script stays the same.
+Add these two lines before the file is written. Later calls draw over earlier
+ones, so the outline and the caption land on top of the disc.
 
 ```lua
-c:disc(100, 60, 40, Color.rgb(255, 140, 40))
-c:text(24, 96, 'hello, canvas', Color.rgb(230, 240, 255))
+img:stroke_path(canvas.path():circle(100, 60, 40), color.WHITE, { width = 2 })
+img:text('hello, canvas', 100, 106, '#e6f0ff', { align = 'center' })
 ```
 
-`text` places the top-left corner of the first glyph at `(24, 96)`. The default
-font is 8×8, so the thirteen-character caption is 104 pixels wide and fits
-inside the 200-pixel buffer.
+`stroke_path` centers a 2-pixel line on the circle. `text` uses the built-in
+8×8 font, and `align = 'center'` centers the line on `x = 100`.
 
 ### 4. Run it again
 
-Run the same command a second time.
-
-```sh
-nvim --clean --cmd "set runtimepath+=$PWD" -l hello.lua
-```
-
-The new `hello.png` shows the caption below the disc. You have now used the
-three core operations: create a buffer, draw into it, and encode it.
-
-From here, the how-to guides cover specific tasks, and the reference covers
-every method and default.
+Run the same command. The new `hello.png` shows the outlined disc and the
+caption below it. You have now used the three core operations: create an
+image, draw into it, and encode it.
 
 ## How-to guides
 
 _This section is problem-oriented: each guide states a task and the steps that
 complete it._
 
-Unless a guide creates its own buffer, its code assumes
-`local Canvas = require 'canvas'`, `local Color = Canvas.Color`, and an existing
-canvas named `c`.
+Unless a guide creates its own image, its code assumes
+`local canvas = require 'canvas'`, `local color = canvas.color`, and an existing
+image named `img`.
 
 ### Install canvas
 
@@ -133,210 +124,252 @@ package.path = '/path/to/canvas.nvim/lua/?.lua;/path/to/canvas.nvim/lua/?/init.l
   .. package.path
 ```
 
-**Add the checkout to Neovim's runtimepath.** This is the approach the tutorial
-uses, and it lets Neovim find both `lua/canvas.lua` and `lua/canvas/`.
+**Add the checkout to Neovim's runtimepath.**
 
 ```vim
 set runtimepath+=/path/to/canvas.nvim
 ```
 
-The library needs LuaJIT for `bit`. Neovim embeds LuaJIT, so a Neovim checkout
-is enough; the module itself does not require a particular Neovim version and
-does not call the Neovim API.
+### Draw shapes
 
-### Draw a procedural scene
-
-Use `shade` when the picture is a function of position rather than a set of
-shapes. The callback receives the pixel's integer coordinates and its center in
-0..1, and it returns a color.
+Build a path, then fill it, stroke it, or both. Paths take any mix of lines and
+curves, and the shape builders append closed subpaths.
 
 ```lua
-local Canvas = require 'canvas'
-local Color = Canvas.Color
+local p = canvas.path():rounded_rect(10, 10, 120, 60, 8)
+img:fill_path(p, color.hex '#2e3440')
+img:stroke_path(p, color.hex '#88c0d0', { width = 1.5 })
 
-local c = Canvas.new(256, 144)
-c:shade(function(_, _, u, v)
-  local n = Canvas.fbm(u * 4, v * 4, 5, 7)
-  local t = Canvas.smoothstep(0.45, 0.55, v + (n - 0.5) * 0.2)
-  return Color.mix(Color.rgb(20, 30, 70), Color.rgb(240, 150, 90), t)
+local chart = canvas.path():move_to(10, 90)
+for i, v in ipairs { 4, 9, 6, 12, 8 } do
+  chart:line_to(10 + i * 25, 90 - v * 5)
+end
+img:stroke_path(chart, color.hex '#a3be8c', { width = 2, join = 'round', cap = 'round' })
+```
+
+A one-pixel line drawn along a whole-pixel coordinate covers half of two rows,
+so it looks gray and two pixels tall. Put it on a half-pixel coordinate, such as
+`y = 20.5`, to cover exactly one row.
+
+Options are checked: an unknown option or value, such as `cap = 'rounded'` or
+`line_width = 2`, raises an error that lists what is accepted.
+
+### Draw an SVG icon
+
+`path:svg(d)` appends SVG path data, the contents of a `<path d="...">`
+attribute, so an icon copied from an SVG file draws directly. Scale it with a
+transform from the icon's view box to the size you want.
+
+```lua
+local check = canvas.path():svg 'M2 12 L9 19 L22 5'
+img:stroke_path(check, '#a3be8c', {
+  width = 3,
+  cap = 'round',
+  join = 'round',
+  transform = canvas.transform():translate(100, 10):scale(2),
+})
+```
+
+### Paint with a gradient
+
+Any place that takes a color also takes a gradient. A linear gradient runs
+between two points and a radial one from a center outward, both given in the
+shape's own coordinates, with color stops at offsets in 0..1.
+
+```lua
+local stops = { { 0, '#5e81ac' }, { 1, '#b48ead' } }
+img:fill_path(canvas.path():rect(0, 0, img.w, 20), canvas.gradient.linear(0, 0, img.w, 0, stops))
+img:fill_path(canvas.path():circle(40, 60, 20), canvas.gradient.radial(40, 60, 20, stops))
+```
+
+For anything a gradient cannot express, pass a function of the pixel instead.
+It receives the pixel's coordinates and its position `u, v` in 0..1 across the
+shape's bounding box, and it returns a color or four channel numbers. It runs
+once per pixel, so it costs several times what a gradient does.
+
+```lua
+img:fill_path(canvas.path():rect(0, 30, img.w, 20), function(x, _, u)
+  return (x % 4 < 2) and color.mix(color.hex '#5e81ac', color.hex '#b48ead', u) or color.BLACK
 end)
 ```
 
-`Canvas.fbm` layers value noise at halving amplitude, and `Canvas.smoothstep`
-turns a hard threshold into a soft edge. Both are module functions, not methods
-on the canvas. The seed makes the pattern reproducible, so replaying the same
-time value replays the same frame.
+### Rotate, scale, or move anything
 
-For a single shape with a gradient inside it, use `disc_span` and shade by the
-normalized offset from the center.
+Every drawing call takes a `transform` option, which maps the shape, text, or
+image from its own coordinates onto the image. Chained steps apply to points
+in reverse order of writing, so this rotates each item about its own origin and
+then moves it to the gauge's center.
 
 ```lua
-c:disc_span(128, 72, 48, function(_, _, nx, ny)
-  return Color.rgb(255 * (0.5 + nx * 0.5), 80, 255 * (0.5 + ny * 0.5))
-end)
+local t = canvas.transform():translate(60, 60):rotate(math.rad(-30))
+local needle = canvas.path():polygon { { 0, -2 }, { 40, 0 }, { 0, 2 } }
+img:fill_path(needle, color.hex '#bf616a', { transform = t })
+img:text('rpm', 0, 4, color.WHITE, { transform = t })
+img:draw(icon, -8, -24, { w = 16, h = 16, transform = t })
+```
+
+Gradients and a paint function's `u, v` are measured in the shape's own
+coordinates, so they turn with the shape. A stroke is drawn first and then
+transformed, so a non-uniform scale stretches the line width too.
+
+The chained steps change the transform they are called on. Use `clone` to
+build on a shared transform without changing it, and `multiply` to combine
+two.
+
+```lua
+local gauge = canvas.transform():translate(60, 60)
+local needle_t = gauge:clone():rotate(angle)
 ```
 
 ### Draw and measure text
 
-Measure with the same options you pass to `text`, then use the measured box to
-position the caption. Sharing the options keeps the layout and the painted
-glyphs in step.
+Measure with the font and options you draw with, so the box and the glyphs
+agree.
 
 ```lua
-local opts = { scale = 2, spacing = 1 }
-local caption = 'canvas.nvim'
-local w, h = c:measure_text(caption, opts)
-c:text(math.floor((c.w - w) / 2), c.h - h - 4, caption, Color.WHITE, opts)
+local opts = { scale = 2 }
+local w, h = canvas.font.default:measure('canvas.nvim', opts)
+img:text('canvas.nvim', math.floor((img.w - w) / 2), img.h - h - 4, color.WHITE, opts)
 ```
 
-`measure_text` returns the width of the widest line and the full height of the
-text block. `text` starts at the top-left corner of the first glyph, resets to
-that x on every newline, and advances y by the line height.
+For alignment around a point, pass `align` (`'left'`, `'center'`, `'right'`)
+and `valign` (`'top'`, `'middle'`, `'bottom'`, `'baseline'`) instead of
+measuring.
 
-To use a custom font, pass `opts.font` with `width`, `height`, `advance`, and a
-`glyphs` table keyed by byte code. Each glyph is a list of row bitmasks, and bit
-0 is the leftmost pixel.
+### Use a BDF font
+
+Load any BDF bitmap font and pass it as `font`. Strings are decoded as UTF-8,
+so a font with wide coverage, such as Spleen or GNU Unifont, draws accented
+letters and symbols.
 
 ```lua
-local font = {
-  width = 2,
-  height = 2,
-  advance = 2,
-  glyphs = {
-    [65] = { 0x1, 0x2 },
-    [63] = { 0x3, 0x3 },
-  },
-}
-c:text(0, 0, 'A', Color.WHITE, { font = font, scale = 4 })
+local f = assert(io.open('spleen-8x16.bdf'))
+local font = canvas.font.bdf(f:read '*a')
+f:close()
+img:text('Héllo ✓', 4, 4, color.WHITE, { font = font })
 ```
 
-Include a glyph for byte 63 (`?`) when the font should show a fallback; an
-unknown byte with no fallback entry is skipped.
+### Compose images
 
-### Render transparency over the terminal background
-
-Start from a transparent buffer when the terminal background should show
-through, then draw colors whose alpha says how much they cover.
+Draw one image onto another at a position, optionally scaled. Use a view to
+work inside a region: a view shares the parent's pixels, and drawing into it is
+clipped to its rectangle and offset to its corner.
 
 ```lua
-local c = Canvas.new(160, 90)
-c:transparent()
-c:splat(80, 45, 50, Color.rgb(80, 200, 255), 0.8)
+local icon = canvas.png.decode(icon_bytes)
+local cell = img:view(160, 8, 32, 32)
+cell:fill(color.TRANSPARENT)
+cell:draw(icon, 0, 0, { w = 32, h = 32 })
 ```
 
-`transparent` zeroes every alpha channel but leaves the color channels alone, so
-call it before drawing. `splat` adds light and carries the falloff in alpha,
-which keeps the halo translucent instead of turning it into an opaque dark dot.
+Scaling filters bilinearly by default; pass `filter = 'nearest'` for pixel art.
+At a fractional position or under a rotation, the image's edge pixels are
+partly covered, so they blend smoothly into what is beneath. Pass `opacity`, in
+0..1, to draw an image partly transparent; every drawing call takes it.
 
-The drawing method decides how the alpha is used: direct-write methods such as
-`set`, `hline`, and `vline` overwrite the pixel, `blend` composites source-over,
-and `add` accumulates coverage and emitted light. A PNG with any pixel whose alpha is not 255 is
-encoded as truecolor RGBA, because a palette image cannot carry per-pixel alpha.
+### Clip to a shape
 
-### Choose a PNG encoding
-
-`png` has three output paths, and the buffer's contents select one of them.
-
-| Situation             | Call                         | Result                                           |
-| --------------------- | ---------------------------- | ------------------------------------------------ |
-| Opaque, default       | `c:png()`                    | 8-bit indexed palette, ordered dithering         |
-| Opaque, animation     | `c:png { dither = false }`   | Palette without dithering; smaller output        |
-| Opaque, exact colors  | `c:png { truecolor = true }` | 8-bit RGB                                        |
-| Any translucent pixel | `c:png()`                    | 8-bit RGBA; `dither` and `truecolor` are ignored |
-
-Dithering trades spatial noise for apparent color depth. It is what makes a
-256-color frame read as smooth in a terminal, so it is the default. Turning it
-off more than halves the byte count for many frames, which matters when every
-frame is re-encoded and transmitted; at animation speeds the banding is usually
-not perceptible. Passing `truecolor = true` is the choice when exact channel
-values matter more than size.
-
-`save` accepts the same options and writes the bytes to a file.
+Build a mask the size of the image, fill shapes into it, and pass it as `clip`
+to any drawing call. Drawing then lands only where the mask is covered, with
+antialiased edges. A fresh mask covers nothing, and each shape filled into it
+adds to what is covered.
 
 ```lua
-c:save('frame.png')
-c:save('frame.png', { truecolor = true })
+local round = canvas.mask(img.w, img.h):fill_path(canvas.path():circle(24, 24, 20))
+img:draw(avatar, 4, 4, { w = 40, h = 40, clip = round })
 ```
 
-### Animate frames
+### Cache text that is redrawn every frame
 
-Create the canvas once and redraw into it on every frame. Reusing the buffer
-avoids reallocating the pixel table, and comparing the encoded string lets you
-skip a transmit when nothing changed.
+Text is drawn by filling a path built from its glyphs, which costs about 0.05ms
+for a short label and a few milliseconds for a screenful. When the same text is
+redrawn every frame, draw it into an image once and draw that image instead.
 
 ```lua
-local c = Canvas.new(160, 96)
-local last
-for frame = 1, 60 do
-  c:clear(Color.rgb(4, 4, 12))
-  c:disc(80 + 40 * math.cos(frame / 10), 48, 20, Color.rgb(255, 140, 40))
-  local png = c:png { dither = false }
-  if png ~= last then
-    -- Hand `png` to a terminal image backend here, or write it with `save`.
-    last = png
-  end
-end
+local opts = { scale = 2 }
+local w, h = canvas.font.default:measure(label, opts)
+local cached = canvas.image(w, h)
+cached:text(label, 0, 0, color.WHITE, opts)
+-- every frame:
+img:draw(cached, x, y, { transform = t })
 ```
 
-`clear` resets every pixel, including alpha, so each frame starts from the same
-state. For a transparent scene, use `clear(Color.rgb(0, 0, 0, 0))` or
-`transparent` instead.
+A cached image that is rotated or scaled is filtered, so it looks softer than
+text drawn through the same transform.
 
-The canvas camera accumulates `translate` and `rotate` calls. Call
-`c.camera:reset()` at the start of a frame if the scene builds a fresh pose each
-time. When the viewport changes, call `c:resize(w, h)`; it discards the old
-pixels and resizes the camera, so treat it as a setup step rather than a
-per-frame one.
+### Render light over the terminal background
 
-### Draw a 3D scene
-
-Every canvas carries a camera sized to the buffer. Project world points through
-it, and use the returned depth for size and brightness cues.
+Start transparent, which is what `canvas.image(w, h)` does, and draw with
+`mode = 'add'`. Added light accumulates where shapes overlap, while the
+background shows through wherever nothing was drawn.
 
 ```lua
-local Canvas = require 'canvas'
-local Color = Canvas.Color
-
-local c = Canvas.new(320, 180)
-local Vec3 = c.Math.Vec3
-local cam = c.camera:reset():rotate(0.4, Vec3.Y):translate(0, 0, 4)
-
-local sx, sy, depth = cam:project(0, 0, 0)
-if sx then
-  c:disc(sx, sy, math.max(2, 8 / depth), Color.rgb(255, 140, 40))
-end
+img:stroke_path(edge, color.rgb(110, 240, 150, 70), { width = 6, cap = 'round', mode = 'add' })
+img:stroke_path(edge, color.rgb(110, 240, 150), { width = 1.4, cap = 'round', mode = 'add' })
 ```
 
-`reset` returns the eye to the origin looking down `-z`, and `translate` moves
-it to `z = 4`, so the world origin is four units in front. `project` returns the
-screen coordinates and the positive camera-space depth; it returns `nil, nil, 0`
-when the point is behind the eye or closer than `cam.near`, so test `sx` before
-drawing.
+### Draw sharp images in a terminal
 
-World space is right-handed with `+y` up and `+z` toward the viewer. The canvas
-counts rows downward, so `project` flips y once for every scene. Angles are in
-radians, and `rotate` accepts any `Vec3` axis, defaulting to `Vec3.Z`.
+A terminal stretches an image over the block of cells it is placed in, so the
+image looks sharp only when its pixel size is exactly the block's. Ask
+[img.nvim](https://github.com/jrop/img.nvim) for the size of one cell with
+`Img.cell_size()`, and size the image as that many cells:
 
-For custom transforms, use `c.Math.Matrix3`. Its `transform` returns four
-numbers rather than a `Vec3`, so a per-pixel loop does not allocate a table for
-every point.
+```lua
+local Img = require 'img'
+local cols, rows = 40, 10
+local cw, ch = Img.cell_size()
+local c = canvas.image(cols * cw, rows * ch)
+c:fill_path(canvas.path():circle(c.w / 2, c.h / 2, c.h / 3), color.rgb(255, 140, 40))
+
+local image = Img.buffer { bufnr = bufnr }
+image:update { src = Img.rgba(c:bytes(), c.w, c.h), row = 0, col = 0, width = cols, height = rows }
+```
+
+An image of any other size is resampled to fit, which blurs its edges and its
+text. The cell size changes when the font size does, so read it again before
+each full redraw, e.g. on `VimResized`, rather than once at startup; the call
+answers immediately. When the terminal does not report its pixels,
+`Img.cell_size()` returns 8×16, the most common cell size.
+
+### Draw in cell units
+
+Scale every drawing call by the cell size, and coordinates become cells: `(2,
+1)` is the top-left corner of column 2, row 1, so shapes line up with the text
+Neovim draws around the image.
+
+```lua
+local cw, ch = Img.cell_size()
+local panel = canvas.image(30 * cw, 6 * ch, '#1e1e2e')
+local cells = { transform = canvas.transform():scale(cw, ch) }
+-- A bar from column 2 to 22 on row 1, one cell tall.
+panel:fill_path(canvas.path():rect(2, 1, 20, 1), '#89b4fa', cells)
+```
+
+Cells are taller than they are wide, so the cell transform stretches what it
+draws: a circle becomes an ellipse, a round corner becomes elliptical, and a
+stroke is thicker vertically than horizontally. Fills of rectangles and other
+straight-edged shapes come out exact, so draw those in cells, and draw round
+shapes and strokes in pixels, at `col * cw, row * ch`.
+
+Text follows the same rule. Its glyphs are square bitmaps, so place it in
+pixels, and give it a whole-number scale so every glyph pixel lands on whole
+screen pixels. The scale that makes the 8×8 font one line tall is
+`ch / canvas.font.default.height`: 2 for 16-pixel cells, 4 for 32-pixel cells.
+
+```lua
+local scale = math.max(1, math.floor(ch / canvas.font.default.height))
+panel:text('ready', 2 * cw, 3 * ch, '#cdd6f4', { scale = scale })
+```
 
 ### Run the animated example
 
-`examples/canvas.lua` paints a glowing 3D wireframe Neovim mark and its bitmap
-caption, then hands each encoded frame to Neovim's built-in `vim.ui.img`. It
-needs Neovim 0.13 nightly and a terminal with Kitty graphics support, such as
-kitty, Ghostty, or WezTerm. It does not need img.nvim or a separate image
-backend, because `vim.ui.img` is part of Neovim.
-
-Open `examples/canvas.lua` and run `:luafile %`. The example opens a new tab,
-places the image with `vim.ui.img.set`, and re-renders at 20 fps. The mark sways
-on its own and leans toward the pointer; each frame is a new PNG byte string.
-The example places the new frame before deleting the old one, so the tab keeps a
-frame on screen during the swap.
-
-Canvas itself does not depend on Neovim or on `vim.ui.img`; the example is the
-only file that uses them.
+`examples/canvas.lua` draws a glowing 3D wireframe of the Neovim mark and places
+each frame in its window with img.nvim. It runs on Neovim 0.10 or newer, in a
+terminal with Kitty graphics support, such as kitty, Ghostty, or WezTerm. Open
+the file and run `:luafile %`. It sizes each frame from `Img.cell_size()`, so the
+frame stays sharp, and it uses the copy of img.nvim vendored as a development
+dependency in `lua/canvas/vendor/img.lua`, so it needs nothing else installed.
 
 ### Work on the library
 
@@ -346,425 +379,363 @@ All tasks go through `mise`.
 mise run fmt          # format with stylua
 mise run fmt:check    # check formatting
 mise run lint         # type-check with emmylua_check
-mise run test         # run busted on Neovim's LuaJIT
+mise run test         # run the specs on Neovim 0.12.6
+mise run test:all     # run them on 0.10.4, 0.11.7, 0.12.6, and nightly
 mise run test:coverage
-mise run ci           # fmt:check, lint, test
+mise run ci           # fmt:check, lint, test:all
 ```
 
-Initialize the `library/busted` submodule once after cloning, so the language
-server has busted type stubs.
+The specs run on the vendored test.nvim runner, so nothing beyond `mise`
+installs. To run one spec file, or narrow by case name, invoke the runner:
 
 ```sh
-git submodule update --init --recursive
+nvim --clean -l lua/canvas/vendor/test.lua spec/png_spec.lua
+nvim --clean -l lua/canvas/vendor/test.lua --filter 'stroke_path'
 ```
-
-To run one spec, prepare the test dependencies first.
-
-```sh
-mise run test:prepare
-mise exec -- busted spec/canvas_spec.lua
-```
-
-Keep changes inside the package boundary: library modules must not reference
-`vim` or load anything from `examples/`. The example may use Neovim APIs such as
-`vim.ui.img`, but it must consume only the public canvas API. It is excluded
-from the linter because the linter has no Neovim type stubs; stylua still
-formats it. Use LuaJIT-compatible Lua without `goto`, and follow the stylua
-settings in `stylua.toml` (single quotes, no parentheses for simple calls,
-two-space indent, 100 columns, sorted requires).
 
 ## Reference
 
 _This section is information-oriented: signatures, defaults, and conventions,
 without instruction._
 
-In the method tables below, `c` is a canvas returned by `Canvas.new`.
-
 ### Module exports
 
-`require 'canvas'` returns the `Canvas` table.
+`require 'canvas'` returns a table with these fields.
 
-| Export                               | Description                                                  |
-| ------------------------------------ | ------------------------------------------------------------ |
-| `Canvas.new(w, h, color?)`           | Create a buffer.                                             |
-| `Canvas.Color`                       | The color module, also available as `c.Color`.               |
-| `Canvas.Font`                        | The default 8×8 bitmap font, also available as `c.Font`.     |
-| `Canvas.Math`                        | `Vec3`, `Matrix3`, and `Camera`, also available as `c.Math`. |
-| `Canvas.lerp(a, b, t)`               | Linear interpolation.                                        |
-| `Canvas.clamp(v, lo, hi)`            | Clamp a number into a range.                                 |
-| `Canvas.smoothstep(edge0, edge1, x)` | Smooth 0..1 transition between two edges.                    |
-| `Canvas.hash2(x, y, seed?)`          | Hash a lattice point to 0..1.                                |
-| `Canvas.noise(x, y, seed?)`          | Smooth value noise, roughly 0..1.                            |
-| `Canvas.fbm(x, y, octaves?, seed?)`  | Fractal noise; `octaves` defaults to 4.                      |
+| Export                            | Description                                         |
+| --------------------------------- | --------------------------------------------------- |
+| `canvas.image(w, h, paint?)`      | Create an image, transparent unless `paint` is set. |
+| `canvas.image.from_bytes(w, h, s)` | Create an image from straight RGBA bytes, the layout `img:bytes()` returns. |
+| `canvas.path()`                   | Create an empty path.                               |
+| `canvas.transform(a?, b?, c?, d?, e?, f?)` | Create a transform from its six entries, or the identity. |
+| `canvas.mask(w, h)`               | Create an empty clip mask.                          |
+| `canvas.gradient`                 | `linear` and `radial` gradient constructors.        |
+| `canvas.color`                    | Color constructors and constants.                   |
+| `canvas.font`                     | The default font and the BDF loader; fonts measure text. |
+| `canvas.png`                      | `encode` and `decode`.                              |
 
 ### Files
 
-| File                   | Contents                                                                  |
-| ---------------------- | ------------------------------------------------------------------------- |
-| `lua/canvas.lua`       | Buffer, drawing primitives, text, palette quantization, and PNG encoding. |
-| `lua/canvas/color.lua` | `Color.rgb`, `Color.hsv`, `Color.mix`, and the color constants.           |
-| `lua/canvas/font.lua`  | The default 8×8 bitmap font data.                                         |
-| `lua/canvas/math.lua`  | `Vec3`, `Matrix3`, and `Camera`.                                          |
-| `examples/canvas.lua`  | Animated Neovim demo that displays frames through `vim.ui.img`.           |
+| File                       | Contents                                                       |
+| -------------------------- | -------------------------------------------------------------- |
+| `lua/canvas/init.lua`      | The public module table.                                       |
+| `lua/canvas/image.lua`     | The image buffer and everything that writes it: paint, blending, compositing, paths, and text. |
+| `lua/canvas/raster.lua`    | The coverage rasterizer: how much of each pixel a shape covers. |
+| `lua/canvas/gradient.lua`  | Linear and radial gradients.                                   |
+| `lua/canvas/mask.lua`      | Clip masks.                                                    |
+| `lua/canvas/options.lua`   | Checking options and arguments against what each call accepts. |
+| `lua/canvas/drawing.lua`   | The options every drawing call takes.                          |
+| `lua/canvas/path.lua`      | Paths, SVG path data, curve flattening, and stroking.          |
+| `lua/canvas/transform.lua` | 2D affine transforms.                                          |
+| `lua/canvas/font.lua`      | Fonts: the default, the BDF parser, UTF-8 decoding, and layout. |
+| `lua/canvas/font8x8.lua`   | The default font's glyph data.                                 |
+| `lua/canvas/png.lua`       | PNG encoding and decoding.                                     |
+| `lua/canvas/zlib.lua`      | DEFLATE and CRC32, via the system zlib or a pure-Lua fallback. |
+| `lua/canvas/color.lua`     | Color constructors and constants.                              |
+| `examples/canvas.lua`      | Animated Neovim demo that displays frames through img.nvim.    |
 
-### Buffer lifecycle
+### Image
 
-| Call                       | Returns  | Notes                                                                                                                 |
-| -------------------------- | -------- | --------------------------------------------------------------------------------------------------------------------- |
-| `Canvas.new(w, h, color?)` | `Canvas` | Creates a `w`×`h` buffer. `color` defaults to opaque black. Asserts `w > 0` and `h > 0`.                              |
-| `c:clear(color?)`          | `c`      | Fills every pixel. Defaults to opaque black.                                                                          |
-| `c:transparent()`          | `c`      | Sets every alpha to 0; leaves the color channels.                                                                     |
-| `c:resize(w, h)`           | `c`      | Replaces the pixels with transparent black and resizes `c.camera`. The camera pose is kept. The same size is a no-op. |
-| `c:fade(factor)`           | `c`      | Multiplies every alpha by `factor`.                                                                                   |
-| `c:dim(factor)`            | `c`      | Multiplies every color channel by `factor`; leaves alpha alone.                                                       |
+| Call                                 | Returns      | Notes                                                                                     |
+| ------------------------------------ | ------------ | ----------------------------------------------------------------------------------------- |
+| `img.w`, `img.h`                     | integer      | Size in pixels. Read-only.                                                                |
+| `img:get(x, y)`                      | `r, g, b, a` | Straight RGBA bytes. Coordinates are floored. Outside the image: `0, 0, 0, 0`.            |
+| `img:set(x, y, color)`               | `img`        | Overwrites one pixel with a color, or with `r, g, b[, a]` as `get` returns them. Writes outside are dropped. |
+| `img:fill(paint)`                    | `img`        | Overwrites every pixel. A function paint's `u, v` span the image.                         |
+| `img:view(x, y, w, h)`               | `Image`      | Shares pixels. Clipped at `img`'s right and bottom edges; wholly beyond them gives an empty view. A corner left of or above `img` raises, since clipping there would shift the view's coordinates. |
+| `img:clone()`                        | `Image`      | An independent copy of an image or view.                                                  |
+| `img:draw(src, x, y, opts?)`         | `img`        | Composites `src` over the rectangle at `x, y`, optionally transformed. See draw options.  |
+| `img:fill_path(path, paint, opts?)`  | `img`        | Antialiased fill; every subpath counts as closed. See fill options.                       |
+| `img:stroke_path(path, paint, opts?)`| `img`        | Fills `path:stroke(opts)`: a stroke centered on the path. See stroke options.             |
+| `img:text(str, x, y, paint, opts?)`  | `img`        | Fills `font:path(str, x, y, opts)`. Without alignment, `x, y` is the first line's top-left. |
+| `img:bytes()`                        | string       | Straight RGBA, row-major, no row padding. `canvas.image.from_bytes(w, h, s)` is its inverse; the length must be exactly `w * h * 4`. |
 
-Neither `fade` nor `dim` clamps its result; the PNG encoder clamps channel
-values to 0..255 when it writes them.
+Every drawing call (`draw`, `fill_path`, `stroke_path`, `text`) takes these
+options, plus its own below. An unknown option, a value of the wrong kind, or a
+number out of range raises an error that names the call and lists what is
+accepted.
 
-### Pixel access
+| Drawing option | Default  | Notes                                                              |
+| -------------- | -------- | ------------------------------------------------------------------ |
+| `transform`    | none     | Maps the shape's own coordinates onto the image. Must be invertible. |
+| `mode`         | `'over'` | Blend mode.                                                        |
+| `opacity`      | `1`      | Scales coverage, in 0..1.                                          |
+| `clip`         | none     | A mask from `canvas.mask`, the image's size; drawing lands only where it is covered. |
 
-| Call                   | Returns | Notes                                                                                                                                |
-| ---------------------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------ |
-| `c:set(x, y, color)`   | `c`     | Overwrites one pixel. Clipped. `color.a` defaults to 255.                                                                            |
-| `c:get(x, y)`          | `Color` | Reads one pixel. Out of bounds returns `Color.TRANSPARENT`.                                                                          |
-| `c:blend(x, y, color)` | `c`     | Composites source-over with straight alpha. Ignores `color.a <= 0`. Clipped.                                                         |
-| `c:add(x, y, color)`   | `c`     | Adds emitted light: the color becomes the intensity-weighted average and coverage saturates at 255. Ignores `color.a <= 0`. Clipped. |
+| Draw option | Default         | Notes                                     |
+| ----------- | --------------- | ----------------------------------------- |
+| `w`, `h`    | the source size | Destination size, > 0; scales when it differs. |
+| `filter`    | `'bilinear'`    | `'bilinear'` or `'nearest'`.              |
 
-### Drawing
+| Fill option | Default     | Notes                       |
+| ----------- | ----------- | --------------------------- |
+| `rule`      | `'nonzero'` | `'nonzero'` or `'evenodd'`. |
 
-All drawing methods return `c` so calls can chain. Coordinates are clipped to
-the buffer; the shape methods below scan only the pixels inside their bounds.
+| Stroke option | Default   | Notes                                                                |
+| ------------- | --------- | -------------------------------------------------------------------- |
+| `width`       | `1`       | Line width, >= 0. `0` draws nothing.                                 |
+| `cap`         | `'butt'`  | `'butt'`, `'round'`, or `'square'`, at the ends of open subpaths. A zero-length subpath draws a round or square dot. |
+| `join`        | `'miter'` | `'miter'`, `'round'`, or `'bevel'`.                                  |
+| `miter_limit` | `4`       | Longest miter, as a multiple of the width, before falling to bevel; >= 1. |
+| `tolerance`   | 1/32      | How far curves and round joins may stray, in path units. `stroke_path` divides the default by its transform's largest stretch, so a scaled-up stroke stays smooth. |
 
-Most of these methods write the color directly instead of compositing it.
-`splat` adds light with `add`, and `text` blends, so reach for `blend` or `add`
-when a single pixel needs to account for what is already there.
+`stroke_path` strokes in the path's own coordinates and then applies
+`transform`, so the transform scales the width too.
 
-| Call                                        | Notes                                                                                                                                                                                                     |
-| ------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `c:hline(x0, x1, y, color)`                 | Horizontal span. Reversed endpoints are swapped.                                                                                                                                                          |
-| `c:vline(x, y0, y1, color)`                 | Vertical span. Reversed endpoints are swapped.                                                                                                                                                            |
-| `c:line(x0, y0, x1, y1, color)`             | Bresenham line. Endpoints may be floats and are rounded to the nearest pixel; a sub-pixel line becomes one pixel.                                                                                         |
-| `c:rect(x, y, w, h, color)`                 | One-pixel rectangle outline. `w` and `h` are full dimensions.                                                                                                                                             |
-| `c:fill_rect(x, y, w, h, color)`            | Filled rectangle.                                                                                                                                                                                         |
-| `c:fill_polygon(points, shade)`             | Convex polygon fill. `points` is a list of `{ x, y }` vertices. `shade(x, y, u, v)` returns the pixel color, with `u, v` in 0..1 across the polygon's bounding box. Fewer than three vertices is a no-op. |
-| `c:disc(cx, cy, radius, color)`             | Filled disc.                                                                                                                                                                                              |
-| `c:disc_span(cx, cy, radius, shade)`        | Filled disc whose color comes from `shade(x, y, nx, ny)`. `nx, ny` is the pixel offset from the center divided by the radius, so it runs roughly -1..1.                                                   |
-| `c:splat(cx, cy, radius, color, strength?)` | Additive radial glow with quadratic falloff. The color stays at full intensity and alpha carries the falloff. `strength` defaults to 1.                                                                   |
-| `c:shade(shader)`                           | Visits every pixel. `shader(x, y, u, v)` returns the color, and `u, v` is the pixel center in 0..1.                                                                                                       |
+### Paint and blend modes
 
-### Sampling and scaling
+A paint is one of:
 
-| Call                 | Returns | Notes                                                                                                                                                        |
-| -------------------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `c:sample(u, v)`     | `Color` | Bilinear sample at 0..1 canvas coordinates. Clamps to the edge. Color channels are alpha-weighted, so transparent edges do not drag the result toward black. |
-| `c:blit_scaled(src)` | `c`     | Draws `src` scaled to fill `c`, compositing source-over.                                                                                                     |
+- **A color:** a `{ r, g, b[, a] }` table or a hex string.
+- **A gradient** from `canvas.gradient`, evaluated in the shape's own
+  coordinates.
+- **A function `(x, y, u, v)`** that returns a color or the numbers
+  `r, g, b[, a]`. `x, y` are the pixel's integer coordinates, and `u, v` are its
+  center's position in 0..1 across the bounding box of the shape in its own
+  coordinates. For text, that box is the glyph pixels actually drawn, not the
+  layout box; for a stroke, it is the stroke's outline; for `fill`, it is the
+  image. Returned channels are clamped to 0..255 and rounded.
+
+Anything else, such as an array `{ 255, 0, 0 }`, raises an error naming these
+forms.
+
+| Mode        | Effect                                                                                  |
+| ----------- | --------------------------------------------------------------------------------------- |
+| `'over'`    | Source-over: the source covers the destination in proportion to its alpha.             |
+| `'add'`     | Adds light and coverage, saturating at full: overlapping glows brighten.               |
+| `'replace'` | Takes the source, alpha included; antialiased edges still blend toward it by coverage. |
+
+### Path
+
+All builders return the path, so calls chain.
+
+| Call                                  | Notes                                                                       |
+| ------------------------------------- | --------------------------------------------------------------------------- |
+| `p:move_to(x, y)`                     | Starts a subpath.                                                           |
+| `p:line_to(x, y)`                     | After `close`, continues from the closed subpath's start; on an empty path, starts there. |
+| `p:quad_to(cx, cy, x, y)`             | Quadratic Bézier.                                                           |
+| `p:cubic_to(c1x, c1y, c2x, c2y, x, y)`| Cubic Bézier.                                                               |
+| `p:arc(cx, cy, r, a0, a1)`            | Circular arc in radians: clockwise on screen when `a1 > a0`, counter-clockwise when `a1 < a0`. Sweeps beyond one turn are clamped to one. A sixth, direction-flag argument raises. |
+| `p:close()`                           | Closes the subpath; matters for strokes, whose open ends get caps.          |
+| `p:rect(x, y, w, h)`                  | Closed rectangle.                                                           |
+| `p:rounded_rect(x, y, w, h, r)`       | Closed rectangle with circular corners; `r` is clamped to half the sides.   |
+| `p:circle(cx, cy, r)`                 | Closed circle.                                                              |
+| `p:ellipse(cx, cy, rx, ry, rotation?)`| Closed ellipse, its axes turned by `rotation` radians.                      |
+| `p:polygon(points)`                   | Closed polygon through `{ x, y }` points.                                   |
+| `p:svg(d)`                            | Appends SVG path data: every command, absolute and relative, with compact numbers. Relative data continues from the path's current point. |
+| `p:transformed(t)`                    | A new path with every point mapped through `t`; `p` is unchanged.           |
+| `p:flatten(tolerance?)`               | The subpaths as polylines; curves are within `tolerance` (1/32 px) of their true shape. |
+| `p:stroke(opts?)`                     | A new path of closed pieces whose fill is the stroke. Fill it nonzero.      |
+
+Builders check their arguments: a missing or non-finite coordinate, or a
+negative radius, raises an error naming the builder.
+
+### Transform
+
+| Call                  | Returns     | Notes                                                       |
+| --------------------- | ----------- | ----------------------------------------------------------- |
+| `t:translate(x, y)`   | `t`         | Post-multiplies a translation.                              |
+| `t:rotate(angle)`     | `t`         | Radians; positive turns clockwise on screen.                |
+| `t:scale(sx, sy?)`    | `t`         | `sy` defaults to `sx`.                                      |
+| `t:skew(ax, ay?)`     | `t`         | Radians; a point moves `tan(ax) * y` across and `tan(ay) * x` down. |
+| `t:multiply(other)`   | `t`         | Post-multiplies `other`, so it applies to points first.     |
+| `t:clone()`           | `Transform` | An independent copy.                                        |
+| `t:inverse()`         | `Transform` | A new transform that undoes `t`. Raises if `t` collapses the plane. |
+| `t:apply(x, y)`       | `x, y`      | Maps a point.                                               |
+
+Chained steps post-multiply and change `t`, so they apply to points in reverse
+order of writing: `translate(…):rotate(…)` rotates first. `clone` and
+`inverse` return new transforms. A transform's entries are `a, b, c, d, e, f`,
+mapping `(x, y)` to `(a x + c y + e, b x + d y + f)`, as in the HTML canvas.
 
 ### Text
 
-| Call                               | Returns         | Notes                                                                                                                                  |
-| ---------------------------------- | --------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
-| `c:text(x, y, text, color, opts?)` | `c`             | Draws a string. `x, y` is the top-left corner of the first glyph. Newline is byte 10. Each set glyph pixel is composited with `blend`. |
-| `c:measure_text(text, opts?)`      | `width, height` | Measures the widest line and the full block. An empty string is zero wide and one glyph high.                                          |
+| Option        | Default               | Notes                                                    |
+| ------------- | --------------------- | -------------------------------------------------------- |
+| `font`        | `canvas.font.default` | A font from `canvas.font.bdf`, or the built-in 8×8 font. |
+| `scale`       | `1`                   | Upscale per glyph pixel; a fraction antialiases glyph edges. |
+| `spacing`     | `0`                   | Extra pixels between glyphs on a line.                   |
+| `line_height` | the scaled font height| Pixels from one line's top to the next.                  |
+| `align`       | `'left'`              | Each line's position relative to `x`.                    |
+| `valign`      | `'top'`               | The block's position relative to `y`: `'top'`, `'middle'`, `'bottom'`, or `'baseline'` of the first line. |
 
-`opts` is shared by both methods.
+`img:text` also takes the drawing options.
 
-| Field         | Type    | Default               | Notes                                           |
-| ------------- | ------- | --------------------- | ----------------------------------------------- |
-| `font`        | `Font`  | `Canvas.Font`         | Glyph source.                                   |
-| `scale`       | integer | `1`                   | Integer upscale per glyph pixel.                |
-| `spacing`     | integer | `0`                   | Extra pixels between glyph origins. Not scaled. |
-| `line_height` | integer | `font.height * scale` | Pixels from one line origin to the next.        |
-
-The default font covers bytes 32..126. Unsupported bytes use glyph 63 (`?`) when
-the font has one; otherwise they are skipped. Bytes are addressed directly, so a
-multibyte UTF-8 sequence becomes several fallback glyphs rather than one shaped
-character.
-
-### PNG encoding
-
-| Call                  | Returns | Notes                                                                             |
-| --------------------- | ------- | --------------------------------------------------------------------------------- |
-| `c:png(opts?)`        | string  | Encodes the buffer as a complete PNG.                                             |
-| `c:save(path, opts?)` | path    | Encodes and writes the bytes in binary mode. Raises if the file cannot be opened. |
-
-| Option      | Type    | Default | Notes                                                                                |
-| ----------- | ------- | ------- | ------------------------------------------------------------------------------------ |
-| `truecolor` | boolean | `false` | Use 8-bit RGB instead of the indexed palette. Ignored when any pixel is translucent. |
-| `dither`    | boolean | `true`  | Ordered-dither the palette output. Ignored by the RGB and RGBA paths.                |
-
-The encoder chooses the path from the buffer contents. Fully opaque frames use
-the palette unless `truecolor` is set. A single pixel with alpha not equal to
-255 forces 8-bit RGBA output, because a palette image cannot carry per-pixel
-alpha.
-
-### Color
-
-| Call                     | Returns | Notes                                                                |
-| ------------------------ | ------- | -------------------------------------------------------------------- |
-| `Color.rgb(r, g, b, a?)` | `Color` | Channels run 0..255. `a` defaults to 255.                            |
-| `Color.hsv(h, s, v, a?)` | `Color` | `h`, `s`, and `v` run 0..1. `h` wraps modulo 1. `a` defaults to 255. |
-| `Color.mix(c1, c2, t)`   | `Color` | Channel-wise mix, including alpha. `t` runs 0..1.                    |
-
-| Constant            | Value                                    |
-| ------------------- | ---------------------------------------- |
-| `Color.BLACK`       | `{ r = 0, g = 0, b = 0, a = 255 }`       |
-| `Color.WHITE`       | `{ r = 255, g = 255, b = 255, a = 255 }` |
-| `Color.TRANSPARENT` | `{ r = 0, g = 0, b = 0, a = 0 }`         |
-
-A color is a plain `{ r, g, b, a }` table, so it can be built once and reused in
-a draw loop. Channels are numbers rather than integers: `Color.mix` and
-`Color.hsv` can produce fractional values, and the encoder quantizes them when
-it writes the PNG.
+A code point without a glyph draws the font's U+FFFD glyph, or its `?` when it
+has none, and is skipped when it has neither. A byte that does not start valid
+UTF-8 counts as one U+FFFD.
 
 ### Font
 
-| Field     | Value                                                       |
-| --------- | ----------------------------------------------------------- |
-| `width`   | 8                                                           |
-| `height`  | 8                                                           |
-| `advance` | 8                                                           |
-| `glyphs`  | Table keyed by byte code; each value is eight row bitmasks. |
+`canvas.font.default` is the built-in 8×8 font, and `canvas.font.bdf(text)`
+parses the contents of a `.bdf` file into a font.
 
-`lua/canvas/font.lua` is the requireable default font. It records the
-public-domain attribution for the `font8x8` data. Bit 0 of each row is the
-leftmost pixel, and a set bit means that pixel is painted.
+| Member                       | Notes                                                                       |
+| ---------------------------- | --------------------------------------------------------------------------- |
+| `font:measure(str, opts?)`   | The `w, h` that `img:text` draws `str` in. Takes the same options as `img:text`, so one table serves both; only the layout ones change the result. |
+| `font:path(str, x, y, opts?)`| The glyphs as a path, one rectangle per run of set pixels. Also takes `align`, `valign`. |
+| `font.height`                | Line height: ascent plus descent.                                           |
+| `font.ascent`                | Pixels from the top of the line to the baseline; 7 for the built-in font.   |
+| `font.glyphs`                | Keyed by code point. Each has `w`, `h`, `x`, `y`, `advance`, `rows`.        |
 
-### Math
+A glyph's `x, y` place its bitmap relative to the pen and the top of the line.
+Each entry of `rows` is an integer whose highest of `w` bits is the leftmost
+pixel. `canvas.font.bdf(text)` rejects glyphs wider than 32 pixels.
 
-`Canvas.Math` exposes the vector, matrix, and camera types used by 3D scenes.
-`c.camera` is a `Camera` created at the canvas dimensions. In the tables below,
-`Vec3`, `Matrix3`, and `Camera` mean `Canvas.Math.Vec3`,
-`Canvas.Math.Matrix3`, and `Canvas.Math.Camera`.
+### Gradient
 
-#### Vec3
+| Call                                         | Notes                                              |
+| -------------------------------------------- | -------------------------------------------------- |
+| `canvas.gradient.linear(x0, y0, x1, y1, stops)` | Colors in bands across the line between the points. |
+| `canvas.gradient.radial(cx, cy, r, stops)`   | Colors in rings from the center out to `r`.        |
 
-| Call                         | Returns | Notes                                                                          |
-| ---------------------------- | ------- | ------------------------------------------------------------------------------ |
-| `Vec3.new(x?, y?, z?, w?)`   | `Vec3`  | Components default to 0. `w` defaults to 1, which makes the value a point.     |
-| `v:add(other)`               | `Vec3`  | Component-wise. Preserves `v.w`.                                               |
-| `v:sub(other)`               | `Vec3`  | Component-wise. Preserves `v.w`.                                               |
-| `v:scale(s)`                 | `Vec3`  | Component-wise. Preserves `v.w`.                                               |
-| `v:dot(other)`               | number  | Dot product.                                                                   |
-| `v:cross(other)`             | `Vec3`  | Cross product. Returns a direction, so `w` is 0.                               |
-| `v:length()`                 | number  | Euclidean length.                                                              |
-| `v:normalize()`              | `Vec3`  | Unit vector. A zero vector comes back as zero with the same `w`, not as `nan`. |
-| `Vec3.X`, `Vec3.Y`, `Vec3.Z` | `Vec3`  | Shared basis directions with `w = 0`. Do not mutate them.                      |
+`stops` is a list of `{ offset, color }`, offsets in 0..1 and in order; colors
+are tables or hex strings. Beyond the ends, the end colors hold. Neighboring
+stops mix by coverage, as `color.mix` does, so a fade to a transparent stop
+keeps its color. A gradient is precomputed into 256 steps.
 
-#### Matrix3
+### Mask
 
-A matrix stores sixteen numbers in row-major order. Translation lives in the
-fourth column, which is what lets one multiply handle both points and
-directions: a direction carries `w = 0`, so the translation column multiplies
-out.
+| Call                          | Returns | Notes                                                       |
+| ----------------------------- | ------- | ----------------------------------------------------------- |
+| `canvas.mask(w, h)`           | `Mask`  | Covers nothing.                                             |
+| `m:fill_path(path, opts?)`    | `m`     | Adds the path's antialiased coverage. Takes `transform` and `rule`. |
 
-| Call                       | Returns      | Notes                                                                                                                  |
-| -------------------------- | ------------ | ---------------------------------------------------------------------------------------------------------------------- |
-| `Matrix3.new()`            | `Matrix3`    | Identity matrix.                                                                                                       |
-| `m:reset()`                | `m`          | Returns to the identity in place.                                                                                      |
-| `m:multiply(other)`        | `m`          | Post-multiplies in place: `m = m * other`.                                                                             |
-| `m:scale(sx, sy?, sz?)`    | `m`          | Per-axis scale. Omitted axes use `sx`.                                                                                 |
-| `m:translate(x, y, z)`     | `m`          | Translation.                                                                                                           |
-| `m:rotate(angle, axis?)`   | `m`          | Rotation in radians about `axis`, which must be a `Vec3` and defaults to `Vec3.Z`.                                     |
-| `m:transform(x, y, z, w?)` | `x, y, z, w` | Transforms a point (`w = 1`, the default) or a direction (`w = 0`). Returns four numbers to avoid allocating a `Vec3`. |
-| `m:invert_rigid()`         | `m`          | In-place inverse of a rotation-plus-translation transform. The upper-left 3×3 must be orthonormal; no scale or shear.  |
+Pass a mask as `clip` to any drawing call on an image of the same size.
 
-Chained calls post-multiply, so `m:scale(s):rotate(a)` builds `S * R`. A point
-is therefore rotated first and scaled second.
+### PNG
 
-#### Camera
+| Call                 | Returns  | Notes                                                                       |
+| -------------------- | -------- | --------------------------------------------------------------------------- |
+| `png.encode(img)`    | string   | Lossless. Palette (with `tRNS`) for ≤256 colors, else RGB or RGBA.          |
+| `png.decode(bytes)`  | `Image`  | Every color type and bit depth; 16-bit keeps the high byte. Not interlaced. |
 
-| Field    | Meaning                                                              |
-| -------- | -------------------------------------------------------------------- |
-| `pose`   | Where the eye is and which way it faces, in world space.             |
-| `view`   | World-to-camera transform; the inverse of `pose`.                    |
-| `w`, `h` | Viewport size in pixels.                                             |
-| `focal`  | Focal length in pixels. `Camera.new` sets it to `h * 1.25`.          |
-| `near`   | Depths at or below this count as behind the eye. Defaults to `0.05`. |
+Decoding raises on a bad signature, a chunk checksum mismatch, a corrupt zlib
+stream, or an interlaced image.
 
-| Call                       | Returns         | Notes                                                                   |
-| -------------------------- | --------------- | ----------------------------------------------------------------------- |
-| `Camera.new(w, h)`         | `Camera`        | Creates a camera at the origin looking down `-z`.                       |
-| `cam:sync()`               | `cam`           | Recomputes `view` from `pose`.                                          |
-| `cam:reset()`              | `cam`           | Resets the pose to the identity and syncs. Keeps the viewport and lens. |
-| `cam:resize(w, h)`         | `cam`           | Updates the viewport and focal length. Keeps the pose.                  |
-| `cam:translate(x, y, z)`   | `cam`           | Moves the eye and syncs. Calls accumulate.                              |
-| `cam:rotate(angle, axis?)` | `cam`           | Turns the eye and syncs. Calls accumulate.                              |
-| `cam:direction(x, y, z)`   | `x, y, z`       | Rotates a direction into camera space, ignoring translation.            |
-| `cam:project(x, y, z)`     | `sx, sy, depth` | Projects a world point. Returns `nil, nil, 0` when `depth <= near`.     |
+### Color
+
+| Call                     | Notes                                                    |
+| ------------------------ | -------------------------------------------------------- |
+| `color.rgb(r, g, b, a?)` | Channels 0..255; `a` defaults to 255.                    |
+| `color.hex(s)`           | `#rgb`, `#rrggbb`, or `#rrggbbaa`; the `#` is optional.   |
+| `color.int(n, a?)`       | A `0xRRGGBB` integer, as `nvim_get_hl` returns.           |
+| `color.hsv(h, s, v, a?)` | `h`, `s`, `v` in 0..1; `h` wraps.                         |
+| `color.mix(c1, c2, t)`   | Weighted by each color's alpha, so fading toward `TRANSPARENT` keeps the color. `t` is clamped to 0..1. |
+| `color.unpack(c)`        | The channels `r, g, b, a` of any color form, each clamped to 0..255. |
+| `color.try_unpack(c)`    | The same, or `nil` when `c` is not a color, for checking input yourself. |
+| `color.BLACK`, `color.WHITE`, `color.TRANSPARENT` | Constants.                     |
+
+A color is a plain `{ r, g, b, a }` table, every channel in 0..255, alpha
+included. Channels may be fractional; they are rounded when they land in an
+image, and out-of-range ones saturate. Wherever a color is accepted, a hex
+string is too: in paints, `set`, gradient stops, and `color.mix`.
 
 ### Conventions
 
-- **Canvas coordinates.** The origin is the top-left pixel. `x` grows right and
-  `y` grows down. Pixel `(x, y)` covers the unit square whose top-left corner is
-  `(x, y)`.
-- **Buffer layout.** `c.data` is a flat, 1-based array of RGBA numbers. Pixel
-  `(x, y)` starts at index `(y * c.w + x) * 4 + 1`. The channels are red, green,
-  blue, alpha, each 0..255.
-- **Alpha.** Alpha is straight coverage, so the color channels are not
-  premultiplied by it. Alpha 0 is transparent and alpha 255 is opaque. Alpha is
-  independent of brightness: a dim pixel can be opaque and a bright pixel can be
-  translucent.
-- **Math coordinates.** Right-handed with column vectors: `+x` right, `+y` up,
-  `+z` toward the viewer. The eye looks down `-z`. Angles are radians and turn
-  counter-clockwise looking down the axis toward the origin.
-- **Chaining.** Mutating canvas and math methods return the receiver, so calls
-  chain. `get`, `sample`, `measure_text`, `transform`, `direction`, and `project`
-  return values.
-- **Clipping.** Pixel and span methods clip to the buffer. `shade` visits exactly
-  the buffer's pixels. Shape methods scan only their bounding boxes.
+- **Coordinates.** The origin is the top-left corner. `x` grows right and `y`
+  grows down. Pixel `(x, y)` covers the unit square from `(x, y)` to
+  `(x + 1, y + 1)`, so its center is `(x + 0.5, y + 0.5)`.
+- **Alpha.** Stored straight, not premultiplied: `get` returns exactly what
+  `set` wrote. Alpha 0 is transparent and 255 is opaque.
+- **Chaining.** Methods that change their receiver return it (`translate`,
+  `line_to`, `fill_path`). Methods that return something new are named for the
+  result (`clone`, `inverse`, `transformed`, `stroke`).
+- **Errors.** Misuse raises an error that starts with the call's name, such as
+  `image:fill_path:` or `path:arc:`, and points at the line that made the call.
 
 ## Explanation
 
 _This section is understanding-oriented: the reasoning behind the design,
 without recipes._
 
-### Why the encoder is pure Lua
+### Why pixels live in FFI byte arrays
 
-Doing the encoding in-process removes external tools and filesystem round-trips.
-An example of this is a 200×120 frame that becomes a string in the same Lua
-call that draws it; no ImageMagick process, no temporary file, and no image
-library take part. The encoder needs four pieces to make that work: CRC32 for
-PNG chunks, Adler32 for the zlib wrapper, a DEFLATE stream for the pixel data,
-and the PNG chunk framing itself. All four are implemented in
-[lua/canvas.lua](lua/canvas.lua), and the only non-standard Lua facility they
-borrow is LuaJIT's `bit` library for 32-bit arithmetic. Therefore the library
-runs anywhere Neovim's LuaJIT runs.
+The pixel store decides both memory and encoding cost. An example is a
+1280×720 image: as a Lua table of channel numbers it takes 32 MB, because each
+channel is an 8-byte double, while as a `uint8_t` array it takes 3.7 MB.
+Encoding is where the difference compounds. A table forces the encoder to
+convert every channel into a string; bytes go to the filters and DEFLATE as
+they are, which measured about 100 times faster for preparing PNG rows.
+Per-pixel drawing costs the same either way with the JIT on, which is
+Neovim's default.
 
-The DEFLATE implementation is deliberately small: it uses fixed Huffman codes
-and greedy LZ77 matching rather than an optimal entropy coder. Fixed codes need
-no code-length tables, and palette indices repeat enough that most of the
-compression comes from back-references anyway. The result is an encoder whose
-code stays small.
+Pixels are stored with straight alpha rather than premultiplied. Compositing is
+simpler on premultiplied values, so the blend modes convert to premultiplied
+form, combine, and convert back. Storing straight values is what keeps `get`
+and `set` exact and lets `bytes` and the encoder copy rows without converting
+them.
 
-### Why the palette is the default
+### How antialiasing works
 
-For opaque terminal art, the indexed image is both cheaper to produce and closer
-to the intended look. An example of the difference is a 180×104 frame: it costs
-13.6 ms and 70 KB as truecolor, but 2.0 ms and 8.7 KB as a 256-color palette
-with ordered dithering. Palette indices repeat, so LZ77 compresses them well;
-truecolor bytes vary per pixel, so they compress poorly and the stream grows.
-The palette is also the form that looks intentional on a terminal, which is why
-it is the default rather than an option.
+The rasterizer computes how much of each pixel lies inside the shape, rather
+than testing pixel centers. Every edge deposits, in the cells of the rows it
+crosses, the signed area it sweeps toward the right, and a running sum along
+each row turns those deposits into coverage. An example of what that buys is a
+rectangle edge at `x = 0.5`, which leaves exactly half coverage in its column,
+and a circle whose alphas add up to its area. Fill rules come from the same
+sums: nonzero caps the winding at full coverage, and even-odd folds it.
 
-The tradeoff is that palette quantization is lossy. Use `truecolor = true` when
-exact channel values matter, and `dither = false` when animation makes the
-smaller stream more valuable than a smooth gradient. A translucent frame cannot
-use the palette path at all, so it pays the truecolor cost automatically.
+A fill only scans, in each row, the cells its edges touched, and it hands
+coverage back as runs of pixels that share one value. Coverage only changes in
+a cell an edge passed through, so a shape's interior arrives as one run per
+row, and a thin diagonal stroke costs its own pixels rather than its bounding
+box, which is otherwise mostly empty. The rasterizer never sees a color: the
+image turns each run into paint and blends it.
 
-### How alpha behaves
+### How strokes stay even
 
-Alpha records coverage, not brightness. An example of the distinction is a dim
-white pixel with alpha 255, which is opaque, and a bright white pixel with alpha
-32, which is mostly transparent. `fade` multiplies alpha, so the whole frame
-loses coverage; `dim` multiplies the color channels, so the frame loses
-brightness but keeps its footprint; `transparent` zeroes alpha and leaves the
-stored color in place. Keeping those operations separate is what lets a scene
-hold light in the color channels while changing how much of the background it
-covers.
+A stroke is a path of small closed pieces: a rectangle per segment, a wedge on
+the outer side of each join, and a cap at each open end. `path:stroke` returns
+that path, and `stroke_path` fills it, so a stroked outline can also be
+transformed, filled with a gradient, or stroked again. All pieces wind the same
+way and are filled with the nonzero rule, so overlaps saturate instead of
+stacking, and a translucent stroke stays evenly translucent; an even-odd fill
+would cut holes where they overlap. Wedges
+are built on the outer edges of the rectangles they meet, so a shared edge is
+walked once in each direction and cancels, and no seam shows. At the gentle
+vertices of a flattened curve, neighboring segments share one mitered edge
+instead, which keeps a stroked circle exactly as wide as asked.
 
-Because a palette PNG has no alpha channel, a single pixel whose alpha is not
-255 forces the RGBA path. That is a property of the format, not a policy of the
-library.
+### Why encoding is lossless
 
-### Why blend and add are separate
+An encoder that changes pixels on its own surprises every caller who drew an
+exact color. So `png.encode` always reproduces the image, and it picks the
+smallest exact format: an image with few colors, which is most UI graphics,
+becomes a small indexed palette, and other images become RGB or RGBA with row
+filters. Row filtering predicts smooth content well, so a smooth gradient
+encodes to about a kilobyte at 180×104; grainy, many-colored content is what
+stays large.
 
-Painting a surface and adding emitted light are different operations, and one
-formula cannot serve both. An example of the difference is a 50% red painted
-over blue with `blend`, which produces an opaque purple, while a 25% white added
-over transparent with `add` produces bright white at 25% coverage, and a second
-splat raises that coverage to 50% without dimming the center. `blend` uses
-source-over with straight alpha, so the destination's coverage limits how much
-of the source shows. `add` averages colors by intensity and saturates coverage at
-1, so overlapping glows accumulate instead of replacing one another. `splat`
-uses `add` for that reason, and `text` uses `blend` because glyphs paint over the
-background rather than emit light.
+### Why the decoder exists
 
-### How the palette and dithering work
+Decoding lets a caller composite icons and other PNG assets. It also gives the
+tests an independent check: the decoder is verified against images compressed
+by the system zlib at test time, including dynamic-Huffman blocks that canvas's
+own encoder never writes, and the encoder is then verified by decoding what it
+wrote.
 
-A 256-entry palette can approximate a much larger color space when near-neutral
-colors get their own ramp and the quantization error is dispersed. An example of
-the layout is 6×6×6 = 216 cube entries followed by a 40-step gray ramp, which
-fills all 256 slots. A 6-level cube alone bands a dark gradient into visible
-steps; the gray ramp gives near-neutral pixels 40 levels instead. An 8×8 Bayer
-matrix supplies a per-pixel threshold, and its amplitude is one palette step so
-the dither disappears into the quantization it is compensating for. The cube and
-the ramp have different step sizes, so each branch dithers at its own scale;
-using the cube's amplitude on the ramp would shred a smooth gradient into
-static.
+### Why options are checked
 
-### How text is laid out
-
-Text layout must use the same metrics for measurement and painting, or a
-centered box drifts away from the glyphs. An example of the shared path is
-`measure_text('AB', { scale = 2, spacing = 1 })` and the matching `text` call:
-both resolve font, scale, spacing, and line height through the same helper.
-Width is the maximum line length times `font.advance * scale`, plus one spacing
-gap between each pair of glyphs. Height is one glyph height plus `line_height`
-for every line after the first. A newline resets x to the origin and advances y
-by the line height, so the measured box contains exactly the painted glyphs.
-
-The default font is a monospace 8×8 bitmap addressed by byte code. Wrapping,
-alignment, proportional advances, kerning, Unicode shaping, and grayscale
-antialiasing are not implemented, so a caller that needs any of them has to
-build the layout or the font outside this API.
-
-### Why the math layer uses 4×4 matrices
-
-One matrix type handles rotation, scale, and translation, so a composed
-transform has one code path. An example of why that matters is a camera that
-both turns and moves: it is a single matrix, and a point and a direction go
-through the same multiply with `w = 1` or `w = 0`. Translation lives in the
-fourth column, so the `w = 0` case multiplies it out; that is why directions
-ignore translation without a second function. Chained calls post-multiply, so
-`m:scale(s):rotate(a)` builds `S * R`, and a point is rotated before it is
-scaled. Reading the chain in reverse order of writing is the cost of the fluent
-API.
-
-The camera keeps a pose and a view. The pose says where the eye is; the view
-undoes that pose, so moving the eye moves the world in the opposite direction.
-A rigid transform's inverse is cheap because the inverse of a rotation is its
-transpose, which is why `invert_rigid` only needs the upper-left 3×3 to be
-orthonormal. `project` divides by depth and flips y once for every scene, so
-scenes do not each carry a minus sign.
-
-### Why scenes receive the canvas
-
-A scene should not load modules or know how it is hosted; it should draw into
-the surface it is given. An example of this is the example's `draw(c, state)`,
-which uses `c.Math.Vec3`, `c.camera`, `c:text`, and `c:splat` without calling
-`require` at all. `Canvas` exposes `Color`, `Font`, and `Math` on the module and
-on each instance, so one argument carries every type the scene needs. The host
-decides the buffer size, the frame clock, and where the encoded bytes go; the
-scene only draws.
-
-The package boundary follows from the same idea. Library modules never reference
-`vim` and never load the example; the example is a Neovim-specific consumer of
-the public API. It is excluded from the Lua linter because it uses Neovim APIs,
-but stylua still formats it.
-
-### How the tests observe the encoder
-
-A test should check the bytes a consumer would receive, not the encoder's
-internal state. An example of this is the independent PNG decoder in
-[spec/canvas_spec.lua](spec/canvas_spec.lua): it walks the chunks, inflates the
-fixed-Huffman stream with its own bit reader, and reverses the PNG filters.
-Sharing a decoder with the encoder would let a symmetric bug pass; an
-independent decode fails when a chunk, checksum, stride, or filter is wrong.
-
-The specs run in-process on Neovim's LuaJIT. They spawn no child Neovim, wait on
-no autocmd, and need no graphics terminal. `spec/canvas_spec.lua` writes one file
-through `save`, reads the signature back, and removes it. A Bresenham loop that
-fails to terminate is caught by a VM-instruction budget, so a hang becomes a
-named test failure instead of a stalled runner.
+A drawing call that ignored an option it did not recognize would draw
+something plausible and wrong: `mode = 'multiply'` would quietly blend as
+another mode, and `line_width = 6` would quietly draw a 1-pixel line. So every
+call checks its options and its arguments once, at its entry, and raises with
+the accepted names, kinds, or ranges, which turns a guess carried over from
+another library into an immediate, specific error at the caller's line. The
+checks cost a fraction of a microsecond per call, and the code behind each
+call trusts what was checked, so nothing is checked twice.
 
 ### Current limits
 
-- **Text.** Wrapping, alignment, proportional advances, kerning, Unicode
-  shaping, and a non-monospace fallback font are not implemented. The optional
-  grayscale atlas for antialiased text is still a proposal.
-- **Camera.** Every canvas creates a camera eagerly. Whether scenes should get a
-  lazily created camera or an explicit option is still open.
-- **PNG.** The encoder writes fixed-Huffman DEFLATE with filter type 0 and only
-  the chunks a decoder needs: IHDR, PLTE when indexed, IDAT, and IEND. It does
-  not implement interlacing, adaptive per-row filters, gamma or color-profile
-  chunks, or per-image palette optimization.
+- Text uses bitmap fonts only: no outline fonts, shaping, kerning, or wrapping.
+- There is no `arc_to` or per-corner radius; SVG path data covers the first.
+- Paints are colors, gradients, and functions; there are no image patterns.
+- Glyphs are bitmaps. Untransformed text lands on whole pixels; transformed
+  text gets antialiased edges but keeps its blocky shape.
+- Text costs more than copying glyph pixels would, because it is filled as a
+  path: about 0.05ms for a label and 1–3ms for a 600-character paragraph.
+- Decoding rejects interlaced PNGs and drops the low byte of 16-bit channels.
+- Without a system zlib (on Windows, for example), PNG runs on the pure-Lua
+  fallback: decoding is about 25x slower, and the encoder writes
+  fixed-Huffman DEFLATE only, which is valid but about 20% larger.

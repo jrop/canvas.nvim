@@ -1,6 +1,10 @@
 # TODO
 
-- text: wrapping, alignment, proportional advances, and kerning
-- text: Unicode shaping and a non-monospace fallback font
-- font: optional grayscale atlas for antialiased text
-- camera: decide whether scenes get a lazily created camera or an explicit option
+- text: word wrapping and kerning
+- text: antialiased glyphs, e.g. a grayscale atlas or an outline-font rasterizer
+- png: dynamic-Huffman deflate for smaller output
+- png: interlaced decoding
+- stroke: dashes
+
+- png: common lib on most systems?
+- raw rgba output (for use with kitty protocol)
