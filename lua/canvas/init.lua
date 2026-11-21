@@ -4,6 +4,7 @@
 local Image = require 'canvas.image'
 local Path = require 'canvas.path'
 local Transform = require 'canvas.transform'
+local backend = require 'canvas.backend'
 
 --- `canvas.image(w, h, paint?)` creates an image, and `canvas.image.from_bytes`
 --- builds one from RGBA bytes.
@@ -25,4 +26,14 @@ return {
   gradient = require 'canvas.gradient',
   mask = require('canvas.mask').new,
   png = require 'canvas.png',
+  --- Submit drawing that is still pending. Reading pixels (`bytes`, `edit`,
+  --- `png.encode`) does this by itself; call it to start the work sooner,
+  --- e.g. once a frame is drawn and before other work. On the CPU, drawing
+  --- is done when its call returns, so this does nothing.
+  flush = function() backend.flush() end,
+  --- `canvas.backend()` names the backend drawing for this process, `'cpu'`
+  --- or `'gpu'`, and why the GPU is not in use, when it is not.
+  backend = setmetatable({ _use = backend._use, _break = backend._break }, {
+    __call = function() return backend.status() end,
+  }),
 }

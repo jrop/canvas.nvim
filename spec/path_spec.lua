@@ -1,7 +1,9 @@
 --- Paths, transforms, and antialiased filling.
 
 local Test = require 'canvas.vendor.test'
+require 'spec.support.cpu'
 local canvas = require 'canvas'
+local pixel = require 'spec.support.pixel'
 local describe, it = Test.describe, Test.it
 local assert = Test.assert
 local color = canvas.color
@@ -10,17 +12,17 @@ local color = canvas.color
 --- @param x integer
 --- @param y integer
 --- @return integer[]
-local function px(img, x, y) return { img:get(x, y) } end
+local function px(img, x, y) return { pixel.get(img, x, y) } end
 
 --- Total coverage of a white-on-transparent image, in pixels: the sum of every
 --- alpha over 255. An antialiased fill should cover its exact area.
 --- @param img canvas.Image
 --- @return number
 local function area(img)
-  local sum = 0.0
+  local sum, get = 0.0, pixel.reader(img)
   for y = 0, img.h - 1 do
     for x = 0, img.w - 1 do
-      local _, _, _, a = img:get(x, y)
+      local _, _, _, a = get(x, y)
       sum = sum + a / 255
     end
   end
@@ -130,6 +132,16 @@ describe('fill_path', function()
     near(area(img), 40 * 20 - (4 - math.pi) * 36, 1.5, 'rounded rect')
   end)
 
+  it('turns an ellipse by its rotation', function()
+    -- A long, thin ellipse turned 30 degrees: a pixel on the turned major axis
+    -- is inside, and one on the unturned axis is outside.
+    local img = canvas.image(64, 64)
+    img:fill_path(canvas.path():ellipse(32, 32, 20, 4, math.rad(30)), color.WHITE)
+    near(area(img), math.pi * 80, 1.5, 'area')
+    assert.deep_equal(px(img, 44, 39), { 255, 255, 255, 255 })
+    assert.deep_equal(px(img, 47, 32), { 0, 0, 0, 0 })
+  end)
+
   it('clips shapes that extend past every edge', function()
     local img = canvas.image(4, 4)
     img:fill_path(canvas.path():rect(-10, -10, 30, 30), color.WHITE)
@@ -200,7 +212,7 @@ describe('fill_path', function()
     img:fill_path(square:transformed(t), color.WHITE)
     near(area(img), 100, 0.05, 'area')
     -- The rotated corner reaches 5 * sqrt(2) = 7.07 above the center.
-    assert.ok(select(4, img:get(10, 3)) > 0)
+    assert.ok(select(4, pixel.get(img, 10, 3)) > 0)
     assert.deep_equal(px(img, 3, 3), { 0, 0, 0, 0 })
   end)
 
@@ -216,27 +228,18 @@ describe('fill_path', function()
     assert.deep_equal(px(img, 1, 1), { 0, 0, 0, 0 })
   end)
 
-  it('measures paint u, v across the shape, so a gradient turns with it', function()
+  it("lays a gradient out in the shape's own coordinates, so it turns with it", function()
     -- Rotated a quarter turn and moved right, the 10 x 2 rectangle stands
     -- upright at x = 3..5, and its own x axis now runs down the image.
     local t = canvas.transform():translate(5, 0):rotate(math.pi / 2)
     local img = canvas.image(8, 12)
     img:fill_path(
       canvas.path():rect(0, 0, 10, 2),
-      function(_, _, u) return u * 255, 0, 0 end,
+      canvas.gradient.linear(0, 0, 10, 0, { { 0, color.BLACK }, { 1, color.rgb(255, 0, 0) } }),
       { transform = t }
     )
-    assert.equal((img:get(4, 0)), 13)
-    assert.equal((img:get(4, 9)), 242)
-  end)
-
-  it('paints with a function of the pixel and its place in the bounding box', function()
-    local img = canvas.image(4, 2)
-    img:fill_path(
-      canvas.path():rect(0, 0, 4, 2),
-      function(x, _, u, v) return x * 50, u * 100, v * 100 end
-    )
-    assert.deep_equal(px(img, 3, 1), { 150, 88, 75, 255 })
+    assert.equal((pixel.get(img, 4, 0)), 13)
+    assert.equal((pixel.get(img, 4, 9)), 242)
   end)
 
   it('blends coverage with the requested mode', function()
@@ -273,8 +276,8 @@ describe('fill_path after a failing paint', function()
     assert.equal(ok, false)
     local fresh = canvas.image(8, 8)
     fresh:fill_path(canvas.path():rect(2, 2, 2, 2), color.WHITE)
-    assert.deep_equal({ fresh:get(5, 5) }, { 0, 0, 0, 0 })
-    assert.deep_equal({ fresh:get(2, 2) }, { 255, 255, 255, 255 })
+    assert.deep_equal({ pixel.get(fresh, 5, 5) }, { 0, 0, 0, 0 })
+    assert.deep_equal({ pixel.get(fresh, 2, 2) }, { 255, 255, 255, 255 })
   end)
 
   it("continues from the closed subpath's start after close", function()
@@ -305,7 +308,11 @@ describe('fill_path accuracy', function()
     for r = 4, 100 do
       local img = canvas.image(240, 240)
       img:fill_path(canvas.path():circle(110, 110, r), color.WHITE)
-      assert.equal(select(4, img:get(110 - r + 2, 110)), 255, ('radius %d, middle row'):format(r))
+      assert.equal(
+        select(4, pixel.get(img, 110 - r + 2, 110)),
+        255,
+        ('radius %d, middle row'):format(r)
+      )
       -- The flattening bound: chords lose up to 2/3 of 1/32 px times the
       -- circumference. The bug lost about 60 px² at radius 30, against 3.9.
       near(
@@ -327,22 +334,7 @@ describe('fill_path accuracy', function()
     end
   end)
 
-  it('survives a paint function that draws while the fill is running', function()
-    local other = canvas.image(8, 8)
-    local img = canvas.image(30, 30)
-    img:fill_path(canvas.path():rect(0, 0, 30, 30), function()
-      other:fill_path(canvas.path():circle(4, 4, 3), color.WHITE)
-      return 255, 255, 255
-    end)
-    near(area(img), 900, 1e-9, 'outer fill')
-  end)
-
   it('rejects a direction flag after the angles, naming the rule', function()
     assert.raises(function() canvas.path():arc(0, 0, 5, 0, 1, true) end, 'pass a1 < a0')
-  end)
-
-  it("continues SVG data from the path's current point", function()
-    local lines = canvas.path():move_to(3, 3):svg('l5 5'):flatten()
-    assert.deep_equal(lines[1], { 3, 3, 8, 8, closed = false })
   end)
 end)

@@ -22,11 +22,20 @@ function M.new() return setmetatable({ _ops = {} }, Path) end
 --- @return boolean
 function M.is(v) return getmetatable(v) == Path end
 
+--- Which points a fill covers: those the path winds around at all
+--- (`nonzero`), or an odd number of times (`evenodd`), which cuts holes where
+--- subpaths overlap.
+--- @alias canvas.FillRule 'nonzero'|'evenodd'
+
+--- The `rule` option of every call that fills a path.
+--- @type canvas.Validator
+M.RULE_OPTION = options.enum({ 'nonzero', 'evenodd' }, 'nonzero')
+
 --------------------------------------------------------------------------------
 -- Building, unchecked
 --------------------------------------------------------------------------------
 
--- The library's own builders (shapes, SVG data, stroke outlines, glyphs) add
+-- The library's own builders (shapes, stroke outlines, glyphs) add
 -- commands through these, which trust their arguments; the public builders
 -- below check theirs once and then call these too.
 
@@ -63,19 +72,6 @@ function Path:_resume(x, y)
   return true
 end
 
---- The current point: where the last command ended, or after `close` the
---- closed subpath's start, or (0, 0) on an empty path.
---- @return number x
---- @return number y
-function Path:_current()
-  local op = self._ops[#self._ops]
-  if not op then return 0, 0 end
-  -- A close always follows a move, which set the start.
-  local start = self._start --[[@as [number, number] ]]
-  if op[1] == 'Z' then return start[1], start[2] end
-  return op[#op - 1], op[#op]
-end
-
 --- @return canvas.Path self
 function Path:_line(x, y)
   if self:_resume(x, y) then return self end
@@ -105,7 +101,7 @@ end
 
 --- Append an elliptical arc as cubic segments of at most a quarter turn each,
 --- connected to the current subpath by a line when one is in progress. The
---- ellipse's axes are turned by `rot` radians, which is how SVG arcs reuse it.
+--- ellipse's axes are turned by `rot` radians, as `ellipse` asks.
 ---
 --- A quarter turn is where the standard cubic approximation of a circle, with
 --- control arms of 4/3 tan(angle / 4), stays within 0.03% of the radius.
@@ -313,173 +309,6 @@ function Path:transformed(t)
 end
 
 --------------------------------------------------------------------------------
--- SVG path data
---------------------------------------------------------------------------------
-
---- Append an elliptical arc in SVG's endpoint form, from the current point
---- `(x1, y1)` to `(x2, y2)`, following the SVG specification's conversion to
---- a center and angles (SVG 1.1, appendix F.6.5 and F.6.6).
---- @param path canvas.Path
-local function svg_arc(path, x1, y1, rx, ry, rot_deg, large, sweep, x2, y2)
-  if x1 == x2 and y1 == y2 then return end
-  rx, ry = math.abs(rx), math.abs(ry)
-  if rx == 0 or ry == 0 then
-    path:_line(x2, y2)
-    return
-  end
-  local phi = math.rad(rot_deg)
-  local cp, sp = math.cos(phi), math.sin(phi)
-  -- The midpoint between the ends, in the ellipse's unrotated frame.
-  local hx, hy = (x1 - x2) / 2, (y1 - y2) / 2
-  local x1p, y1p = cp * hx + sp * hy, -sp * hx + cp * hy
-  -- Radii too small to span the ends grow until they just do.
-  local lambda = (x1p * x1p) / (rx * rx) + (y1p * y1p) / (ry * ry)
-  if lambda > 1 then
-    rx, ry = rx * math.sqrt(lambda), ry * math.sqrt(lambda)
-  end
-  local num = rx * rx * ry * ry - rx * rx * y1p * y1p - ry * ry * x1p * x1p
-  local den = rx * rx * y1p * y1p + ry * ry * x1p * x1p
-  local coef = math.sqrt(math.max(0, num / den)) * (large == sweep and -1 or 1)
-  local cxp, cyp = coef * rx * y1p / ry, -coef * ry * x1p / rx
-  local cx = cp * cxp - sp * cyp + (x1 + x2) / 2
-  local cy = sp * cxp + cp * cyp + (y1 + y2) / 2
-  --- @return number
-  local function angle(ux, uy, vx, vy) return math.atan2(ux * vy - uy * vx, ux * vx + uy * vy) end
-  local ux, uy = (x1p - cxp) / rx, (y1p - cyp) / ry
-  local vx, vy = (-x1p - cxp) / rx, (-y1p - cyp) / ry
-  local theta = angle(1, 0, ux, uy)
-  local delta = angle(ux, uy, vx, vy)
-  if not sweep and delta > 0 then delta = delta - 2 * math.pi end
-  if sweep and delta < 0 then delta = delta + 2 * math.pi end
-
-  path:_elliptic_arc(cx, cy, rx, ry, theta, theta + delta, phi)
-end
-
--- How many numbers each command takes per repetition.
-local SVG_ARGS = { M = 2, L = 2, H = 1, V = 1, C = 6, S = 4, Q = 4, T = 2, A = 7, Z = 0 }
-
---- Append SVG path data, i.e. the contents of a `d` attribute: every command
---- in absolute (upper case) and relative (lower case) form, implicit repeats,
---- and compact numbers such as `-.5.5` or `1e1`. Relative commands continue
---- from the path's current point.
---- @param d string
---- @return canvas.Path self
-function Path:svg(d)
-  if type(d) ~= 'string' then error('path:svg: expected a string of SVG path data', 2) end
-  local pos, len = 1, #d
-  local function skip() pos = d:find('[^%s,]', pos) or len + 1 end
-  --- @return number
-  local function number()
-    skip()
-    local num = d:match('^[+-]?%d*%.?%d*', pos)
-    if not num or not num:find '%d' then
-      error(('path:svg: expected a number at position %d'):format(pos), 3)
-    end
-    local exp = d:match('^[eE][+-]?%d+', pos + #num) or ''
-    pos = pos + #num + #exp
-    return tonumber(num .. exp) --[[@as number]]
-  end
-  -- Arc flags are single digits, which SVG lets run together, as in `0 01`.
-  --- @return boolean
-  local function flag()
-    skip()
-    local c = d:sub(pos, pos)
-    if c ~= '0' and c ~= '1' then
-      error(('path:svg: expected an arc flag at position %d'):format(pos), 3)
-    end
-    pos = pos + 1
-    return c == '1'
-  end
-  --- @return boolean
-  local function another()
-    skip()
-    return pos <= len and d:find('^[%d.+-]', pos) ~= nil
-  end
-
-  -- Relative data continues from wherever the path already is.
-  local x, y = self:_current()
-  local sx, sy = x, y
-  if self._start then
-    sx, sy = self._start[1], self._start[2]
-  end
-  local qx, qy, cx2, cy2 -- last quadratic control, last cubic second control
-  local cmd
-  while true do
-    skip()
-    if pos > len then break end
-    local c = d:sub(pos, pos)
-    if not SVG_ARGS[c:upper()] then error(("path:svg: unknown command '%s'"):format(c), 2) end
-    cmd = c
-    pos = pos + 1
-    local upper = cmd:upper()
-    local rel = cmd ~= upper
-    repeat
-      local ox, oy = rel and x or 0, rel and y or 0
-      -- S and T reflect a control point only right after a curve of their
-      -- own kind, so every command but those clears the remembered ones.
-      local lqx, lqy, lcx, lcy = qx, qy, cx2, cy2
-      qx, qy, cx2, cy2 = nil, nil, nil, nil
-      if upper == 'M' then
-        x, y = ox + number(), oy + number()
-        self:_move(x, y)
-        sx, sy = x, y
-        -- Further pairs after a moveto are linetos, of the same case.
-        upper = 'L'
-      elseif upper == 'L' then
-        x, y = ox + number(), oy + number()
-        self:_line(x, y)
-      elseif upper == 'H' then
-        x = ox + number()
-        self:_line(x, y)
-      elseif upper == 'V' then
-        y = oy + number()
-        self:_line(x, y)
-      elseif upper == 'C' then
-        local c1x, c1y, c2x, c2y = ox + number(), oy + number(), ox + number(), oy + number()
-        x, y = ox + number(), oy + number()
-        self:_cubic(c1x, c1y, c2x, c2y, x, y)
-        cx2, cy2 = c2x, c2y
-      elseif upper == 'S' then
-        -- The first control reflects the previous cubic's second one.
-        local c1x, c1y = x, y
-        if lcx then
-          c1x, c1y = 2 * x - lcx, 2 * y - lcy --[[@as number]]
-        end
-        local c2x, c2y = ox + number(), oy + number()
-        x, y = ox + number(), oy + number()
-        self:_cubic(c1x, c1y, c2x, c2y, x, y)
-        cx2, cy2 = c2x, c2y
-      elseif upper == 'Q' then
-        local qcx, qcy = ox + number(), oy + number()
-        x, y = ox + number(), oy + number()
-        self:_quad(qcx, qcy, x, y)
-        qx, qy = qcx, qcy
-      elseif upper == 'T' then
-        -- The control reflects the previous quadratic's control.
-        local qcx, qcy = x, y
-        if lqx then
-          qcx, qcy = 2 * x - lqx, 2 * y - lqy --[[@as number]]
-        end
-        x, y = ox + number(), oy + number()
-        self:_quad(qcx, qcy, x, y)
-        qx, qy = qcx, qcy
-      elseif upper == 'A' then
-        local rx, ry, rot = number(), number(), number()
-        local large, sweep = flag(), flag()
-        local ex, ey = ox + number(), oy + number()
-        svg_arc(self, x, y, rx, ry, rot, large, sweep, ex, ey)
-        x, y = ex, ey
-      else
-        self:_close()
-        x, y = sx, sy
-        break
-      end
-    until not another()
-  end
-  return self
-end
-
---------------------------------------------------------------------------------
 -- Flattening
 --------------------------------------------------------------------------------
 
@@ -557,6 +386,23 @@ function Path:flatten(tolerance)
   return lines
 end
 
+--- A path of straight lines through `lines`, i.e. what `flatten` would turn
+--- back into them: for the outlines the library builds as polylines, when a
+--- caller asks for them as a path.
+--- @param lines canvas.Polyline[]
+--- @return canvas.Path
+function M.from_polylines(lines)
+  local p = M.new()
+  for _, line in ipairs(lines) do
+    p:_move(line[1], line[2])
+    for i = 3, #line, 2 do
+      p:_line(line[i], line[i + 1])
+    end
+    if line.closed then p:_close() end
+  end
+  return p
+end
+
 --------------------------------------------------------------------------------
 -- Stroking
 --------------------------------------------------------------------------------
@@ -594,9 +440,9 @@ M.STROKE_OPTIONS = {
   tolerance = options.number { above = 0, default = TOLERANCE },
 }
 
---- Append a closed piece as a subpath, rewound if needed so that every piece
---- has a positive signed area.
---- @param out canvas.Path
+--- Append a closed piece, rewound if needed so that every piece has a positive
+--- signed area.
+--- @param out canvas.Polyline[]
 --- @param pts canvas.Polyline
 local function piece(out, pts)
   local n, twice = #pts, 0.0
@@ -611,11 +457,8 @@ local function piece(out, pts)
     end
     pts = rev
   end
-  out:_move(pts[1], pts[2])
-  for i = 3, n, 2 do
-    out:_line(pts[i], pts[i + 1])
-  end
-  out:_close()
+  pts.closed = true
+  out[#out + 1] = pts
 end
 
 --- Points of an arc around (cx, cy) from angle a0 to a1, endpoints excluded,
@@ -632,7 +475,7 @@ local function arc_points(pts, cx, cy, r, a0, a1, tol)
 end
 
 --- The join wedge at vertex (x, y) between unit directions d0 and d1.
---- @param out canvas.Path
+--- @param out canvas.Polyline[]
 --- @param hw number Half the width.
 --- @param opts canvas.StrokeOpts
 local function join(out, x, y, d0x, d0y, d1x, d1y, hw, opts, tol)
@@ -668,7 +511,7 @@ end
 
 --- The cap at endpoint (x, y), where (dx, dy) is the unit direction pointing out
 --- of the line.
---- @param out canvas.Path
+--- @param out canvas.Polyline[]
 local function cap(out, x, y, dx, dy, hw, kind, tol)
   local nx, ny = -dy * hw, dx * hw
   if kind == 'square' then
@@ -713,19 +556,21 @@ end
 --- @param opts? canvas.StrokeOpts
 --- @return canvas.Path
 function Path:stroke(opts)
-  return M.stroke(self, options.check(opts, M.STROKE_OPTIONS, 'path:stroke'))
+  local o = options.check(opts, M.STROKE_OPTIONS, 'path:stroke') --[[@as canvas.StrokeOpts]]
+  return M.from_polylines(M.stroke_polylines(self, o))
 end
 
---- `Path:stroke` with its options already checked and their defaults filled
---- in, for `stroke_path`, which checks its own.
+--- `Path:stroke`'s closed pieces as polylines, with its options already
+--- checked and their defaults filled in, for `stroke_path`, which checks its
+--- own. The pieces are straight, so a transform only moves their points.
 --- @param path canvas.Path
 --- @param opts canvas.StrokeOpts Checked, with defaults filled in.
---- @return canvas.Path
-function M.stroke(path, opts)
+--- @return canvas.Polyline[]
+function M.stroke_polylines(path, opts)
   local hw = opts.width --[[@as number]] / 2
   local cap_kind = opts.cap
   local tol = opts.tolerance --[[@as number]]
-  local out = M.new()
+  local out = {} --- @type canvas.Polyline[]
   for _, line in ipairs(path:flatten(tol)) do
     local pts = distinct(line)
     local closed = line.closed

@@ -1,6 +1,11 @@
 {
   "dependencies": {},
   "dev_dependencies": {
+    "args": {
+      "entry": "args",
+      "ref": "v0.1.1",
+      "repo": "jrop/args.nvim"
+    },
     "img": {
       "entry": "img",
       "exclude": [

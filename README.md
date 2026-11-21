@@ -154,22 +154,6 @@ so it looks gray and two pixels tall. Put it on a half-pixel coordinate, such as
 Options are checked: an unknown option or value, such as `cap = 'rounded'` or
 `line_width = 2`, raises an error that lists what is accepted.
 
-### Draw an SVG icon
-
-`path:svg(d)` appends SVG path data, the contents of a `<path d="...">`
-attribute, so an icon copied from an SVG file draws directly. Scale it with a
-transform from the icon's view box to the size you want.
-
-```lua
-local check = canvas.path():svg 'M2 12 L9 19 L22 5'
-img:stroke_path(check, '#a3be8c', {
-  width = 3,
-  cap = 'round',
-  join = 'round',
-  transform = canvas.transform():translate(100, 10):scale(2),
-})
-```
-
 ### Paint with a gradient
 
 Any place that takes a color also takes a gradient. A linear gradient runs
@@ -182,14 +166,20 @@ img:fill_path(canvas.path():rect(0, 0, img.w, 20), canvas.gradient.linear(0, 0, 
 img:fill_path(canvas.path():circle(40, 60, 20), canvas.gradient.radial(40, 60, 20, stops))
 ```
 
-For anything a gradient cannot express, pass a function of the pixel instead.
-It receives the pixel's coordinates and its position `u, v` in 0..1 across the
-shape's bounding box, and it returns a color or four channel numbers. It runs
-once per pixel, so it costs several times what a gradient does.
+For anything a gradient cannot express, change the pixels directly with
+`edit`. It hands a function the whole image at once, as a pointer to straight
+RGBA bytes, rather than calling it once per pixel, because the pixels may live
+on a GPU, where every call is a round trip.
 
 ```lua
-img:fill_path(canvas.path():rect(0, 30, img.w, 20), function(x, _, u)
-  return (x % 4 < 2) and color.mix(color.hex '#5e81ac', color.hex '#b48ead', u) or color.BLACK
+-- Darken every other column.
+img:edit(function(data, w, h, stride)
+  for y = 0, h - 1 do
+    for x = 0, w - 1, 2 do
+      local p = data + y * stride + x * 4
+      p[0], p[1], p[2] = p[0] / 2, p[1] / 2, p[2] / 2
+    end
+  end
 end)
 ```
 
@@ -208,8 +198,8 @@ img:text('rpm', 0, 4, color.WHITE, { transform = t })
 img:draw(icon, -8, -24, { w = 16, h = 16, transform = t })
 ```
 
-Gradients and a paint function's `u, v` are measured in the shape's own
-coordinates, so they turn with the shape. A stroke is drawn first and then
+Gradients are measured in the shape's own coordinates, so they turn with the
+shape. A stroke is drawn first and then
 transformed, so a non-uniform scale stretches the line width too.
 
 The chained steps change the transform they are called on. Use `clone` to
@@ -393,6 +383,18 @@ nvim --clean -l lua/canvas/vendor/test.lua spec/png_spec.lua
 nvim --clean -l lua/canvas/vendor/test.lua --filter 'stroke_path'
 ```
 
+To measure a change, compare it against a git ref. The benchmark times each
+workload in several fresh Neovim processes, because LuaJIT can compile the same
+code faster in one process than in the next, and it checks that the pixels did
+not change. The profiler shows where one workload spends its time, and what the
+JIT compiler did meanwhile.
+
+```sh
+scripts/benchmark.lua --list                # the workloads
+scripts/benchmark.lua --ref HEAD            # working tree against HEAD
+scripts/profile.lua mixed                   # profile one workload
+```
+
 ## Reference
 
 _This section is information-oriented: signatures, defaults, and conventions,
@@ -413,35 +415,46 @@ without instruction._
 | `canvas.color`                    | Color constructors and constants.                   |
 | `canvas.font`                     | The default font and the BDF loader; fonts measure text. |
 | `canvas.png`                      | `encode` and `decode`.                              |
+| `canvas.flush()`                  | Wait for drawing that is still pending. Reads do this by themselves; on the CPU it does nothing. |
+| `canvas.backend()`                | `'gpu'` or `'cpu'`, the backend drawing for this process, and why the GPU is not in use when it is not. |
 
 ### Files
 
 | File                       | Contents                                                       |
 | -------------------------- | -------------------------------------------------------------- |
 | `lua/canvas/init.lua`      | The public module table.                                       |
-| `lua/canvas/image.lua`     | The image buffer and everything that writes it: paint, blending, compositing, paths, and text. |
-| `lua/canvas/raster.lua`    | The coverage rasterizer: how much of each pixel a shape covers. |
+| `lua/canvas/image.lua`     | The image API: argument checks, paints, views, and the drawing calls, each handed to the backend as a command. |
+| `lua/canvas/command.lua`   | Drawing commands, and the shared way to turn one into polylines. |
+| `lua/canvas/backend/init.lua` | Picks the backend that draws for this process, and falls back to the CPU when the GPU fails. |
+| `lua/canvas/backend/cpu/init.lua` | The CPU backend: pixel storage, blending, and compositing in Lua. |
+| `lua/canvas/backend/cpu/raster.lua` | The CPU's coverage rasterizer: how much of each pixel a shape covers. |
+| `lua/canvas/backend/gpu.lua` | The GPU backend: a frame's commands recorded and drawn together, through wgpu-native. |
+| `lua/canvas/backend/gpu_wgsl.lua` | The GPU backend's compute shader: coverage, glyphs, and compositing, as on the CPU. |
 | `lua/canvas/gradient.lua`  | Linear and radial gradients.                                   |
 | `lua/canvas/mask.lua`      | Clip masks.                                                    |
 | `lua/canvas/options.lua`   | Checking options and arguments against what each call accepts. |
 | `lua/canvas/drawing.lua`   | The options every drawing call takes.                          |
-| `lua/canvas/path.lua`      | Paths, SVG path data, curve flattening, and stroking.          |
+| `lua/canvas/path.lua`      | Paths, curve flattening, and stroking.                         |
 | `lua/canvas/transform.lua` | 2D affine transforms.                                          |
 | `lua/canvas/font.lua`      | Fonts: the default, the BDF parser, UTF-8 decoding, and layout. |
 | `lua/canvas/font8x8.lua`   | The default font's glyph data.                                 |
 | `lua/canvas/png.lua`       | PNG encoding and decoding.                                     |
 | `lua/canvas/zlib.lua`      | DEFLATE and CRC32, via the system zlib or a pure-Lua fallback. |
 | `lua/canvas/color.lua`     | Color constructors and constants.                              |
+| `lua/canvas/wgpu.lua`      | Fetches the pinned wgpu-native library the GPU backend draws through. |
+| `lua/canvas/wgpu_cdef.lua` | The FFI declarations of the wgpu-native functions a compute backend uses. |
 | `examples/canvas.lua`      | Animated Neovim demo that displays frames through img.nvim.    |
+| `scripts/workloads.lua`    | Fixed frame sequences that the benchmark and profiler run.     |
+| `scripts/benchmark.lua`    | Times workloads in fresh processes, and compares against a git ref. |
+| `scripts/profile.lua`      | Profiles one workload with LuaJIT's profiler and trace events. |
 
 ### Image
 
 | Call                                 | Returns      | Notes                                                                                     |
 | ------------------------------------ | ------------ | ----------------------------------------------------------------------------------------- |
 | `img.w`, `img.h`                     | integer      | Size in pixels. Read-only.                                                                |
-| `img:get(x, y)`                      | `r, g, b, a` | Straight RGBA bytes. Coordinates are floored. Outside the image: `0, 0, 0, 0`.            |
-| `img:set(x, y, color)`               | `img`        | Overwrites one pixel with a color, or with `r, g, b[, a]` as `get` returns them. Writes outside are dropped. |
-| `img:fill(paint)`                    | `img`        | Overwrites every pixel. A function paint's `u, v` span the image.                         |
+| `img:edit(fn)`                       | `img`        | Calls `fn(data, w, h, stride)` with a `uint8_t` pointer to the top-left pixel's red byte; it may read and change the pixels in place. Four straight-alpha bytes per pixel, `stride` bytes per row. The pointer is valid only during `fn`. |
+| `img:fill(paint)`                    | `img`        | Overwrites every pixel. A gradient is laid out in the image's pixel coordinates.          |
 | `img:view(x, y, w, h)`               | `Image`      | Shares pixels. Clipped at `img`'s right and bottom edges; wholly beyond them gives an empty view. A corner left of or above `img` raises, since clipping there would shift the view's coordinates. |
 | `img:clone()`                        | `Image`      | An independent copy of an image or view.                                                  |
 | `img:draw(src, x, y, opts?)`         | `img`        | Composites `src` over the rectangle at `x, y`, optionally transformed. See draw options.  |
@@ -489,15 +502,10 @@ A paint is one of:
 - **A color:** a `{ r, g, b[, a] }` table or a hex string.
 - **A gradient** from `canvas.gradient`, evaluated in the shape's own
   coordinates.
-- **A function `(x, y, u, v)`** that returns a color or the numbers
-  `r, g, b[, a]`. `x, y` are the pixel's integer coordinates, and `u, v` are its
-  center's position in 0..1 across the bounding box of the shape in its own
-  coordinates. For text, that box is the glyph pixels actually drawn, not the
-  layout box; for a stroke, it is the stroke's outline; for `fill`, it is the
-  image. Returned channels are clamped to 0..255 and rounded.
 
-Anything else, such as an array `{ 255, 0, 0 }`, raises an error naming these
-forms.
+An image is drawn with `img:draw`, and per-pixel effects are done with
+`img:edit`. Anything else, such as an array `{ 255, 0, 0 }` or a function,
+raises an error naming these forms.
 
 | Mode        | Effect                                                                                  |
 | ----------- | --------------------------------------------------------------------------------------- |
@@ -522,7 +530,6 @@ All builders return the path, so calls chain.
 | `p:circle(cx, cy, r)`                 | Closed circle.                                                              |
 | `p:ellipse(cx, cy, rx, ry, rotation?)`| Closed ellipse, its axes turned by `rotation` radians.                      |
 | `p:polygon(points)`                   | Closed polygon through `{ x, y }` points.                                   |
-| `p:svg(d)`                            | Appends SVG path data: every command, absolute and relative, with compact numbers. Relative data continues from the path's current point. |
 | `p:transformed(t)`                    | A new path with every point mapped through `t`; `p` is unchanged.           |
 | `p:flatten(tolerance?)`               | The subpaths as polylines; curves are within `tolerance` (1/32 px) of their true shape. |
 | `p:stroke(opts?)`                     | A new path of closed pieces whose fill is the stroke. Fill it nonzero.      |
@@ -629,15 +636,15 @@ stream, or an interlaced image.
 A color is a plain `{ r, g, b, a }` table, every channel in 0..255, alpha
 included. Channels may be fractional; they are rounded when they land in an
 image, and out-of-range ones saturate. Wherever a color is accepted, a hex
-string is too: in paints, `set`, gradient stops, and `color.mix`.
+string is too: in paints, gradient stops, and `color.mix`.
 
 ### Conventions
 
 - **Coordinates.** The origin is the top-left corner. `x` grows right and `y`
   grows down. Pixel `(x, y)` covers the unit square from `(x, y)` to
   `(x + 1, y + 1)`, so its center is `(x + 0.5, y + 0.5)`.
-- **Alpha.** Stored straight, not premultiplied: `get` returns exactly what
-  `set` wrote. Alpha 0 is transparent and 255 is opaque.
+- **Alpha.** Stored straight, not premultiplied: `bytes` returns exactly what
+  `from_bytes` or `edit` wrote. Alpha 0 is transparent and 255 is opaque.
 - **Chaining.** Methods that change their receiver return it (`translate`,
   `line_to`, `fill_path`). Methods that return something new are named for the
   result (`clone`, `inverse`, `transformed`, `stroke`).
@@ -662,9 +669,33 @@ Neovim's default.
 
 Pixels are stored with straight alpha rather than premultiplied. Compositing is
 simpler on premultiplied values, so the blend modes convert to premultiplied
-form, combine, and convert back. Storing straight values is what keeps `get`
-and `set` exact and lets `bytes` and the encoder copy rows without converting
-them.
+form, combine, and convert back. Storing straight values is what keeps `edit`
+exact and lets `bytes` and the encoder copy rows without converting them.
+
+### Why drawing goes through a backend
+
+canvas draws on the GPU when it can and on the CPU otherwise, with the same
+pixels to within one level per channel. Nothing is required to use it: the GPU
+is used only once its library is installed, with
+`require('canvas.wgpu').download()`, which fetches one pinned build of
+wgpu-native. canvas never downloads it by itself. `CANVAS_BACKEND=cpu` forces
+the CPU, and `CANVAS_BACKEND=gpu` requires the GPU, raising when it cannot be
+set up. If the GPU fails while drawing, the process switches to the CPU for
+good: the frame being drawn is lost, and the next one draws on the CPU.
+
+
+An image is a handle, not the pixels themselves: where the pixels live, and how
+a shape reaches them, belongs to a backend. The image module checks every
+argument and describes each call as a command, e.g. "this text, at this place,
+in this paint", and stops there, because backends cover pixels differently.
+The CPU backend turns each command into closed polylines and scans them, one
+at a time. The GPU backend records a frame's commands and draws them together,
+in a few passes that each run a thread per edge, row, or pixel, and it draws
+text straight from the font's bitmaps. The CPU backend is the reference: its output is
+exact. That shape is also why canvas offers no per-pixel callbacks and no
+`get` or `set`: on a GPU, every call that crosses to the pixels is a round
+trip, so pixels go in and out in bulk, through `edit`, `bytes`, and
+`from_bytes`.
 
 ### How antialiasing works
 
@@ -729,7 +760,7 @@ call trusts what was checked, so nothing is checked twice.
 ### Current limits
 
 - Text uses bitmap fonts only: no outline fonts, shaping, kerning, or wrapping.
-- There is no `arc_to` or per-corner radius; SVG path data covers the first.
+- There is no `arc_to` or per-corner radius.
 - Paints are colors, gradients, and functions; there are no image patterns.
 - Glyphs are bitmaps. Untransformed text lands on whole pixels; transformed
   text gets antialiased edges but keeps its blocky shape.

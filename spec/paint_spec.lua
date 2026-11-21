@@ -4,7 +4,9 @@
 --- Gradients, opacity, and clip masks.
 
 local Test = require 'canvas.vendor.test'
+require 'spec.support.cpu'
 local canvas = require 'canvas'
+local pixel = require 'spec.support.pixel'
 local describe, it = Test.describe, Test.it
 local assert = Test.assert
 local color = canvas.color
@@ -14,15 +16,15 @@ local gradient = canvas.gradient
 --- @param x integer
 --- @param y integer
 --- @return integer[]
-local function px(img, x, y) return { img:get(x, y) } end
+local function px(img, x, y) return { pixel.get(img, x, y) } end
 
 --- @param img canvas.Image
 --- @return number
 local function area(img)
-  local sum = 0.0
+  local sum, get = 0.0, pixel.reader(img)
   for y = 0, img.h - 1 do
     for x = 0, img.w - 1 do
-      sum = sum + select(4, img:get(x, y)) / 255
+      sum = sum + select(4, get(x, y)) / 255
     end
   end
   return sum
@@ -74,7 +76,7 @@ describe('linear gradients', function()
       gradient.linear(0, 0, 10, 0, fade),
       { mode = 'replace' }
     )
-    local r, g, b, a = img:get(5, 0)
+    local r, g, b, a = pixel.get(img, 5, 0)
     assert.deep_equal({ r, g, b }, { 255, 255, 255 })
     near(a, 115, 2, 'alpha')
   end)
@@ -89,8 +91,8 @@ describe('linear gradients', function()
       gradient.linear(0, 0, 10, 0, bw),
       { transform = t }
     )
-    assert.equal((img:get(4, 0)), 13)
-    assert.equal((img:get(4, 9)), 242)
+    assert.equal((pixel.get(img, 4, 0)), 13)
+    assert.equal((pixel.get(img, 4, 9)), 242)
   end)
 
   it('clamps stop colors like any other color', function()
@@ -132,7 +134,7 @@ describe('radial gradients', function()
     img:fill_path(canvas.path():rect(0, 0, 21, 21), gradient.radial(10.5, 10.5, 10, bw))
     assert.deep_equal(px(img, 10, 10), { 0, 0, 0, 255 })
     assert.deep_equal(px(img, 0, 10), { 255, 255, 255, 255 })
-    local mid = img:get(15, 10)
+    local mid = pixel.get(img, 15, 10)
     near(mid, 128, 3, 'halfway')
   end)
 end)
@@ -150,8 +152,8 @@ describe('opacity', function()
     local img = canvas.image(10, 10)
     img:stroke_path(canvas.path():move_to(0, 2.5):line_to(10, 2.5), color.WHITE, { opacity = 0.5 })
     img:text('T', 0, 4, color.WHITE, { opacity = 0.5 })
-    assert.equal(select(4, img:get(3, 2)), 128)
-    assert.equal(select(4, img:get(0, 4)), 128)
+    assert.equal(select(4, pixel.get(img, 3, 2)), 128)
+    assert.equal(select(4, pixel.get(img, 0, 4)), 128)
   end)
 
   it('must lie in 0..1', function()

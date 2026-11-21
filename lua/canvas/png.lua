@@ -165,6 +165,20 @@ local function palette_lut(palette, alpha)
 end
 
 --- Decode PNG bytes into an image.
+--- A new image holding `w * h` pixels decoded into `out`, packed four bytes
+--- each with no row padding.
+--- @param w integer
+--- @param h integer
+--- @param out canvas.Ptr
+--- @return canvas.Image
+local function to_image(w, h, out)
+  return Image.new(w, h):edit(function(data, _, _, stride)
+    for y = 0, h - 1 do
+      ffi.copy(data + y * stride, out + y * w * 4, w * 4)
+    end
+  end)
+end
+
 --- @param bytes string
 --- @return canvas.Image
 function M.decode(bytes)
@@ -193,8 +207,9 @@ function M.decode(bytes)
 
   unfilter(raw, h, rowbytes, bpp)
 
-  local img = Image.new(w, h)
-  local out = img._data
+  -- Decoded into a buffer of its own, and copied into the image at the end,
+  -- because the image's pixels belong to the backend.
+  local out = ffi.new('uint8_t[?]', w * h * 4) --[[@as canvas.Ptr]]
   -- Only palette images read it, and it costs one 1KB table to build.
   local lut, colors = palette_lut(palette, alpha)
 
@@ -205,7 +220,7 @@ function M.decode(bytes)
     for y = 0, h - 1 do
       ffi.copy(out + y * w * 4, raw + y * (rowbytes + 1) + 1, w * 4)
     end
-    return img
+    return to_image(w, h, out)
   end
   if depth == 8 and ctype == 2 then
     for y = 0, h - 1 do
@@ -215,7 +230,7 @@ function M.decode(bytes)
           row[x * 3], row[x * 3 + 1], row[x * 3 + 2], 255
       end
     end
-    return img
+    return to_image(w, h, out)
   end
   if depth == 8 and ctype == 3 then
     for y = 0, h - 1 do
@@ -228,7 +243,7 @@ function M.decode(bytes)
           lut[i], lut[i + 1], lut[i + 2], lut[i + 3]
       end
     end
-    return img
+    return to_image(w, h, out)
   end
 
   local max = lshift(1, math.min(depth, 8)) - 1
@@ -270,7 +285,7 @@ function M.decode(bytes)
       end
     end
   end
-  return img
+  return to_image(w, h, out)
 end
 
 --------------------------------------------------------------------------------
@@ -287,6 +302,15 @@ local function be32(v)
     band(v, 0xFF)
   )
 end
+
+--- An image's pixels as the encoder reads them: read once, as packed rows of
+--- straight RGBA, wherever the image's pixels live.
+--- @class canvas.png.Pixels
+--- @field w integer
+--- @field h integer
+--- @field _data canvas.Ptr
+--- @field _stride integer
+--- @field _bytes string What `_data` points into, kept alive with it.
 
 --- @param kind string
 --- @param data string
@@ -309,7 +333,7 @@ local function key_at(p, i) return ((p[i] * 256 + p[i + 1]) * 256 + p[i + 2]) * 
 ---
 --- Translucent colors are ordered first, so the `tRNS` chunk, which lists alpha
 --- per palette entry and may stop early, only has to cover them.
---- @param img canvas.Image
+--- @param img canvas.png.Pixels
 --- @return integer[]? keys Palette in index order, as `r << 24 | g << 16 | b << 8 | a` numbers.
 --- @return table<integer, integer>? index Key to palette index.
 --- @return integer translucent How many leading entries have alpha below 255.
@@ -372,7 +396,7 @@ end
 --- Scanlines of palette indices. They are left unfiltered, as the PNG
 --- specification recommends: indices are labels, so differences between
 --- neighbors carry no meaning.
---- @param img canvas.Image
+--- @param img canvas.png.Pixels
 --- @param index table<integer, integer>
 --- @return canvas.Ptr raw
 --- @return integer len
@@ -397,7 +421,7 @@ local function indexed_rows(img, index)
   return raw, len
 end
 
---- @param img canvas.Image
+--- @param img canvas.png.Pixels
 --- @return boolean
 local function opaque(img)
   for y = 0, img.h - 1 do
@@ -410,7 +434,7 @@ local function opaque(img)
 end
 
 --- The image's pixels without their alpha bytes, packed row after row.
---- @param img canvas.Image
+--- @param img canvas.png.Pixels
 --- @return canvas.Ptr
 local function rgb_pixels(img)
   local w = img.w
@@ -541,17 +565,26 @@ function M.encode(img)
   if not Image.is(img) then error('png.encode: expected an image', 2) end
   local w, h = img.w, img.h
   if w == 0 or h == 0 then error('png.encode: cannot encode an empty image', 2) end
-  local keys, index, translucent = palette_of(img)
+  local bytes = img:bytes()
+  --- @type canvas.png.Pixels
+  local px = {
+    w = w,
+    h = h,
+    _data = ffi.cast('const uint8_t *', bytes) --[[@as canvas.Ptr]],
+    _stride = w * 4,
+    _bytes = bytes,
+  }
+  local keys, index, translucent = palette_of(px)
   local ctype, palette, raw, len = nil, '', nil, nil
   if keys and index then
     ctype, palette = 3, palette_chunks(keys, translucent)
-    raw, len = indexed_rows(img, index)
-  elseif opaque(img) then
+    raw, len = indexed_rows(px, index)
+  elseif opaque(px) then
     ctype = 2
-    raw, len = filter_rows(rgb_pixels(img), w * 3, h, w * 3, 3)
+    raw, len = filter_rows(rgb_pixels(px), w * 3, h, w * 3, 3)
   else
     ctype = 6
-    raw, len = filter_rows(img._data, img._stride, h, w * 4, 4)
+    raw, len = filter_rows(px._data, px._stride, h, w * 4, 4)
   end
   return SIGNATURE
     .. chunk('IHDR', be32(w) .. be32(h) .. string.char(8, ctype, 0, 0, 0))

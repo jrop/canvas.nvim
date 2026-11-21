@@ -1,7 +1,9 @@
 --- Stroking: line width, caps, joins, and the miter limit.
 
 local Test = require 'canvas.vendor.test'
+require 'spec.support.cpu'
 local canvas = require 'canvas'
+local pixel = require 'spec.support.pixel'
 local describe, it = Test.describe, Test.it
 local assert = Test.assert
 local color = canvas.color
@@ -10,15 +12,15 @@ local color = canvas.color
 --- @param x integer
 --- @param y integer
 --- @return integer
-local function alpha(img, x, y) return select(4, img:get(x, y)) end
+local function alpha(img, x, y) return select(4, pixel.get(img, x, y)) end
 
 --- @param img canvas.Image
 --- @return number
 local function area(img)
-  local sum = 0.0
+  local sum, get = 0.0, pixel.reader(img)
   for y = 0, img.h - 1 do
     for x = 0, img.w - 1 do
-      sum = sum + alpha(img, x, y) / 255
+      sum = sum + select(4, get(x, y)) / 255
     end
   end
   return sum

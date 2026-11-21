@@ -2,10 +2,12 @@
 --- checked by decoding its output.
 
 local Test = require 'canvas.vendor.test'
+require 'spec.support.cpu'
 local bit = require 'bit'
 local canvas = require 'canvas'
 local canvas_zlib = require 'canvas.zlib'
 local ffi = require 'ffi'
+local pixel = require 'spec.support.pixel'
 local describe, it = Test.describe, Test.it
 local before_each, after_each = Test.before_each, Test.after_each
 local assert = Test.assert
@@ -277,7 +279,7 @@ local function fixture(name) return FIXTURES[name]() end
 --- @param x integer
 --- @param y integer
 --- @return integer[]
-local function px(img, x, y) return { img:get(x, y) } end
+local function px(img, x, y) return { pixel.get(img, x, y) } end
 
 --- Every pixel of `img` against a formula, so a single wrong filter row or
 --- misplaced bit names the pixel instead of failing a whole-image comparison.
@@ -454,7 +456,7 @@ for _, backend in ipairs { 'system', 'lua' } do
 
     it('round-trips an opaque image with few colors as an exact palette', function()
       local img = canvas.image(5, 3, color.rgb(100, 149, 237))
-      img:set(2, 1, color.rgb(1, 2, 3))
+      pixel.set(img, 2, 1, color.rgb(1, 2, 3))
       local bytes = png.encode(img)
       local ctype, chunks = inspect(bytes)
       assert.equal(ctype, 3)
@@ -465,8 +467,8 @@ for _, backend in ipairs { 'system', 'lua' } do
 
     it('carries translucency in a palette through tRNS', function()
       local img = canvas.image(4, 4, color.rgb(10, 20, 30))
-      img:set(0, 0, color.rgb(200, 0, 0, 77))
-      img:set(1, 0, color.TRANSPARENT)
+      pixel.set(img, 0, 0, color.rgb(200, 0, 0, 77))
+      pixel.set(img, 1, 0, color.TRANSPARENT)
       local bytes = png.encode(img)
       local ctype, chunks = inspect(bytes)
       assert.equal(ctype, 3)
@@ -476,7 +478,7 @@ for _, backend in ipairs { 'system', 'lua' } do
 
     it('uses RGB when an opaque image has more than 256 colors', function()
       local img = canvas.image(32, 32)
-      img:fill(function(x, y) return x * 8, y * 8, 99 end)
+      pixel.fill(img, function(x, y) return x * 8, y * 8, 99 end)
       local bytes = png.encode(img)
       assert.equal((inspect(bytes)), 2)
       assert.equal(png.decode(bytes):bytes(), img:bytes())
@@ -484,7 +486,7 @@ for _, backend in ipairs { 'system', 'lua' } do
 
     it('uses RGBA when a many-colored image has translucent pixels', function()
       local img = canvas.image(32, 32)
-      img:fill(function(x, y) return x * 8, y * 8, 99, 255 - x end)
+      pixel.fill(img, function(x, y) return x * 8, y * 8, 99, 255 - x end)
       local bytes = png.encode(img)
       assert.equal((inspect(bytes)), 6)
       assert.equal(png.decode(bytes):bytes(), img:bytes())
@@ -492,7 +494,7 @@ for _, backend in ipairs { 'system', 'lua' } do
 
     it('encodes a view as its own image', function()
       local img = canvas.image(6, 6)
-      img:fill(function(x, y) return x * 40, y * 40, 0 end)
+      pixel.fill(img, function(x, y) return x * 40, y * 40, 0 end)
       local v = img:view(2, 1, 3, 4)
       assert.equal(png.decode(png.encode(v)):bytes(), v:bytes())
     end)
@@ -504,7 +506,14 @@ for _, backend in ipairs { 'system', 'lua' } do
 
     it('shrinks smooth gradients by filtering rows', function()
       local img = canvas.image(320, 180)
-      img:fill(function(_, _, u, v) return u * 255, v * 255, 128 end)
+      pixel.fill(
+        img,
+        function(x, y)
+          return math.floor((x + 0.5) / 320 * 255 + 0.5),
+            math.floor((y + 0.5) / 180 * 255 + 0.5),
+            128
+        end
+      )
       local bytes = png.encode(img)
       assert.ok(#bytes < 40000, ('%d bytes'):format(#bytes))
     end)
@@ -514,7 +523,7 @@ for _, backend in ipairs { 'system', 'lua' } do
     -- because None wins the tie and keeps deflate's run of zeros unbroken.
     it('filters a repeated row with Up, or None when it is all zero', function()
       local img = canvas.image(300, 6)
-      img:fill(function(x, y)
+      pixel.fill(img, function(x, y)
         if y == 2 or y == 3 then return 0, 0, 0, 0 end
         return x % 256, 7, 9, 100 + x % 100
       end)

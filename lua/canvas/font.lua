@@ -224,18 +224,29 @@ end
 function Font:path(str, x, y, opts)
   check_string('font:path', str)
   options.numbers('font:path', x, y)
-  return M.path(self, str, x, y, options.check(opts, M.PATH_OPTIONS, 'font:path'))
+  local o = options.check(opts, M.PATH_OPTIONS, 'font:path') --[[@as canvas.TextPathOpts]]
+  return Path.from_polylines(M.rectangles(self, str, x, y, o))
 end
 
---- `Font:path` with its arguments already checked and its options' defaults
---- filled in, for `img:text`, which checks its own.
+--- One glyph where a text block puts it: its bitmap's top-left corner in the
+--- target's pixels.
+--- @class canvas.PlacedGlyphAt
+--- @field glyph canvas.Glyph
+--- @field x number
+--- @field y number
+
+--- Where each glyph of `str` goes, with `x, y` the anchor `opts` aligns the
+--- block to, and the scale of one glyph pixel. `font.rectangles` builds its
+--- shapes from this, and a backend that draws glyphs some other way places
+--- them by it too, so both put every glyph in the same spot.
 --- @param font canvas.Font
 --- @param str string
 --- @param x number
 --- @param y number
---- @param opts canvas.TextPathOpts
---- @return canvas.Path
-function M.path(font, str, x, y, opts)
+--- @param opts canvas.TextPathOpts Checked, with defaults filled in.
+--- @return canvas.PlacedGlyphAt[]
+--- @return number scale
+function M.place(font, str, x, y, opts)
   local l = font:_layout(str, opts)
   local s = l.scale
   local top = y
@@ -258,11 +269,28 @@ function M.path(font, str, x, y, opts)
     lefts[i] = math.floor(left + 0.5)
   end
 
-  local p = Path.new()
-  for _, placed in ipairs(l.placed) do
+  local out = {} --- @type canvas.PlacedGlyphAt[]
+  for i, placed in ipairs(l.placed) do
     local g = placed.glyph
-    local gx = lefts[placed.line] + placed.x + g.x * s
-    local gy = top + placed.y + g.y * s
+    out[i] =
+      { glyph = g, x = lefts[placed.line] + placed.x + g.x * s, y = top + placed.y + g.y * s }
+  end
+  return out, s
+end
+
+--- `Font:path`'s rectangles as closed polylines, with its options already
+--- checked and their defaults filled in, for `img:text`, which checks its own.
+--- @param font canvas.Font
+--- @param str string
+--- @param x number
+--- @param y number
+--- @param opts canvas.TextPathOpts Checked, with defaults filled in.
+--- @return canvas.Polyline[]
+function M.rectangles(font, str, x, y, opts)
+  local placed, s = M.place(font, str, x, y, opts)
+  local out = {} --- @type canvas.Polyline[]
+  for _, at in ipairs(placed) do
+    local g, gx, gy = at.glyph, at.x, at.y
     for row = 1, g.h do
       local bits = g.rows[row] or 0
       local col = 0
@@ -273,13 +301,13 @@ function M.path(font, str, x, y, opts)
             col = col + 1
           end
           local x0, y0, w = gx + first * s, gy + (row - 1) * s, (col - first + 1) * s
-          p:_move(x0, y0):_line(x0 + w, y0):_line(x0 + w, y0 + s):_line(x0, y0 + s):_close()
+          out[#out + 1] = { closed = true, x0, y0, x0 + w, y0, x0 + w, y0 + s, x0, y0 + s }
         end
         col = col + 1
       end
     end
   end
-  return p
+  return out
 end
 
 --------------------------------------------------------------------------------

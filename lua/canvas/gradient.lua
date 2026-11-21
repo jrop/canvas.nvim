@@ -4,8 +4,8 @@
 --- turns, and scales with the shape's transform, as in the HTML canvas, Cairo,
 --- and Skia. Its colors are precomputed into a 256-entry table, so a pixel
 --- costs one projection and one lookup rather than a search through the stops
---- and a mix; a paint function doing the same per pixel measured 8-10 times
---- slower than a solid fill.
+--- and a mix; mixing the stops per pixel measured 8-10 times slower than a
+--- solid fill.
 
 local Color = require 'canvas.color'
 local ffi = require 'ffi'

@@ -4,7 +4,9 @@
 --- Misuse raises an error that names the problem, instead of drawing a default.
 
 local Test = require 'canvas.vendor.test'
+require 'spec.support.cpu'
 local canvas = require 'canvas'
+local pixel = require 'spec.support.pixel'
 local describe, it = Test.describe, Test.it
 local assert = Test.assert
 local color = canvas.color
@@ -62,7 +64,7 @@ describe('paint checking', function()
   it('accepts a hex string as a paint', function()
     local img = canvas.image(2, 2)
     img:fill_path(square, '#ff8000')
-    assert.deep_equal({ img:get(0, 0) }, { 255, 128, 0, 255 })
+    assert.deep_equal({ pixel.get(img, 0, 0) }, { 255, 128, 0, 255 })
   end)
 
   it('names the accepted forms when a paint is not one of them', function()
@@ -71,18 +73,11 @@ describe('paint checking', function()
     assert.raises(function() img:fill_path(square, nil) end, 'paint must be')
   end)
 
-  it('names a paint function that returns no color', function()
+  it('rejects a function, which is no longer a paint', function()
     local img = canvas.image(2, 2)
     assert.raises(function()
       img:fill_path(square, function() end)
-    end, 'paint function')
-  end)
-
-  it('sets a pixel from four numbers, so get and set round-trip', function()
-    local img = canvas.image(2, 1)
-    img:set(0, 0, 10, 20, 30, 40)
-    img:set(1, 0, img:get(0, 0))
-    assert.deep_equal({ img:get(1, 0) }, { 10, 20, 30, 40 })
+    end, 'or a gradient; got function')
   end)
 end)
 
@@ -160,7 +155,7 @@ describe('argument checking', function()
       function() canvas.transform(2) end,
       'canvas.transform: expected no arguments or six numbers'
     )
-    raises_here(function() img:set(0, 0, { 255, 0, 0 }) end, 'image:set: expected a color')
+    raises_here(function() img:edit(7) end, 'image:edit: expected a function')
   end)
 
   it('checks a paint where it is passed', function()

@@ -160,6 +160,19 @@ function M.check(opts, spec, where)
   return out
 end
 
+--- Raise unless `w` and `h` are positive integers: the check for the size of
+--- a new image or mask.
+--- @param where string
+--- @param w any
+--- @param h any
+function M.size(where, w, h)
+  for _, n in ipairs { w, h } do
+    if type(n) ~= 'number' or n < 1 or n % 1 ~= 0 then
+      error(where .. ': width and height must be positive integers', 3)
+    end
+  end
+end
+
 --- Raise unless every argument is a finite number: the check for builder
 --- calls whose arguments are all coordinates, sizes, or angles.
 --- @param where string

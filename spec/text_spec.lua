@@ -1,7 +1,9 @@
 --- Bitmap text: BDF fonts, layout, measuring, alignment, UTF-8, and painting.
 
 local Test = require 'canvas.vendor.test'
+require 'spec.support.cpu'
 local canvas = require 'canvas'
+local pixel = require 'spec.support.pixel'
 local describe, it = Test.describe, Test.it
 local assert = Test.assert
 local color = canvas.color
@@ -61,10 +63,10 @@ local tiny = canvas.font.bdf(BDF)
 --- @param img canvas.Image
 --- @return string[]
 local function lit(img)
-  local out = {}
+  local out, get = {}, pixel.reader(img)
   for y = 0, img.h - 1 do
     for x = 0, img.w - 1 do
-      if select(4, img:get(x, y)) > 0 then out[#out + 1] = x .. ',' .. y end
+      if select(4, get(x, y)) > 0 then out[#out + 1] = x .. ',' .. y end
     end
   end
   table.sort(out)
@@ -150,9 +152,9 @@ describe('text', function()
   it('aligns each line horizontally around x', function()
     -- "AA" is 6 wide and "A" is 3; centered on x = 6 they start at 3 and 4.5.
     local img = drawn('AA\nA', { x = 6, align = 'center' })
-    assert.ok(select(4, img:get(3, 0)) > 0)
-    assert.equal(select(4, img:get(2, 0)), 0)
-    assert.ok(select(4, img:get(5, 4)) > 0)
+    assert.ok(select(4, pixel.get(img, 3, 0)) > 0)
+    assert.equal(select(4, pixel.get(img, 2, 0)), 0)
+    assert.ok(select(4, pixel.get(img, 5, 4)) > 0)
     assert.deep_equal(
       lit(drawn('A', { x = 6, align = 'right' })),
       { '3,0', '3,1', '3,2', '4,0', '4,1', '4,2' }
@@ -164,15 +166,10 @@ describe('text', function()
     assert.deep_equal(lit(drawn('?\n?', { y = 4, valign = 'middle' })), { '0,0', '0,4' })
   end)
 
-  it("blends a translucent paint and passes the text's position to a function", function()
+  it('blends a translucent paint', function()
     local img = canvas.image(4, 4, color.rgb(0, 0, 200))
     img:text('?', 0, 0, color.rgb(200, 0, 0, 51), { font = tiny })
-    assert.deep_equal({ img:get(0, 0) }, { 40, 0, 160, 255 })
-    img = canvas.image(8, 4)
-    img:text('??', 0, 0, function(_, _, u) return u * 255, 0, 0 end, { font = tiny })
-    -- u spans the drawn glyph pixels, x = 0..3, so pixel 2's center sits at
-    -- u = 2.5 / 3, and 255u lands just under 212.5 in floating point.
-    assert.deep_equal({ img:get(2, 0) }, { 212, 0, 0, 255 })
+    assert.deep_equal({ pixel.get(img, 0, 0) }, { 40, 0, 160, 255 })
   end)
 
   it('ships an 8x8 default font covering printable ASCII', function()
@@ -185,10 +182,10 @@ describe('text', function()
     local img = canvas.image(8, 8)
     img:text('T', 0, 0, color.WHITE)
     -- The T's bar spans x = 0..5 of its top row; its stem is x = 2..3 below.
-    assert.ok(select(4, img:get(0, 0)) > 0 and select(4, img:get(5, 0)) > 0)
-    assert.equal(select(4, img:get(6, 0)), 0)
-    assert.ok(select(4, img:get(3, 3)) > 0)
-    assert.equal(select(4, img:get(0, 3)), 0)
+    assert.ok(select(4, pixel.get(img, 0, 0)) > 0 and select(4, pixel.get(img, 5, 0)) > 0)
+    assert.equal(select(4, pixel.get(img, 6, 0)), 0)
+    assert.ok(select(4, pixel.get(img, 3, 3)) > 0)
+    assert.equal(select(4, pixel.get(img, 0, 3)), 0)
   end)
 
   it('gives text as a path that fills to the same pixels', function()
@@ -234,8 +231,8 @@ describe('text', function()
     local img = canvas.image(8, 30)
     img:text('A', 0, 20, color.WHITE, { valign = 'baseline' })
     -- Its bottom row, 0xCC, inks columns 0..1 and 4..5.
-    assert.ok(select(4, img:get(0, 19)) > 0, 'row 19 inked')
-    assert.equal(select(4, img:get(0, 20)), 0)
+    assert.ok(select(4, pixel.get(img, 0, 19)) > 0, 'row 19 inked')
+    assert.equal(select(4, pixel.get(img, 0, 20)), 0)
   end)
 
   it(

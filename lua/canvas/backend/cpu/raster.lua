@@ -58,12 +58,76 @@ end
 --- The clean scratch waiting for the next scan, or nil while a scan holds it.
 ---
 --- A scan takes it and puts it back only once it has cleaned up. A scan that
---- finds nothing here is either nested inside another, e.g. a paint function
---- that draws, or follows one that raised before cleaning up; either way it
---- allocates its own zeroed scratch rather than trample cells another scan is
---- still reading.
+--- finds nothing here follows one that raised before cleaning up, and it
+--- allocates its own zeroed scratch rather than trust cells that one may have
+--- left dirty.
 --- @type canvas.raster.Scratch?
 local spare = scratch(1, 1)
+
+--------------------------------------------------------------------------------
+-- Runs
+--------------------------------------------------------------------------------
+
+--- What a scan finds: `n` runs, each the pixels `x0..x1` of row `y` that share
+--- one coverage `cov`. The fields are parallel FFI arrays rather than a table
+--- per run, so recording a run allocates nothing and reading one back is a
+--- plain load.
+--- @class canvas.raster.Runs
+--- @field y canvas.Ptr
+--- @field x0 canvas.Ptr
+--- @field x1 canvas.Ptr
+--- @field cov canvas.Cells
+--- @field n integer Runs recorded.
+--- @field cap integer Runs the arrays have room for.
+
+--- Empty runs with room for `cap`.
+--- @param cap integer
+--- @return canvas.raster.Runs
+local function new_runs(cap)
+  return {
+    y = ffi.new('int32_t[?]', cap) --[[@as canvas.Ptr]],
+    x0 = ffi.new('int32_t[?]', cap) --[[@as canvas.Ptr]],
+    x1 = ffi.new('int32_t[?]', cap) --[[@as canvas.Ptr]],
+    cov = ffi.new('double[?]', cap) --[[@as canvas.Cells]],
+    n = 0,
+    cap = cap,
+  }
+end
+
+--- Double the room in `runs`, keeping what it holds.
+--- @param runs canvas.raster.Runs
+local function grow(runs)
+  local bigger = new_runs(runs.cap * 2)
+  ffi.copy(bigger.y, runs.y, runs.n * 4)
+  ffi.copy(bigger.x0, runs.x0, runs.n * 4)
+  ffi.copy(bigger.x1, runs.x1, runs.n * 4)
+  ffi.copy(bigger.cov, runs.cov, runs.n * 8)
+  runs.y, runs.x0, runs.x1, runs.cov, runs.cap =
+    bigger.y, bigger.x0, bigger.x1, bigger.cov, bigger.cap
+end
+
+--- @param runs canvas.raster.Runs
+--- @param y integer
+--- @param x0 integer
+--- @param x1 integer
+--- @param cov number
+local function push(runs, y, x0, x1, cov)
+  local n = runs.n
+  if n == runs.cap then grow(runs) end
+  runs.y[n], runs.x0[n], runs.x1[n], runs.cov[n] = y, x0, x1, cov
+  runs.n = n + 1
+end
+
+--- The runs waiting for the next scan, or nil while a caller holds them. A
+--- scan that finds none, because a caller still holds them or raised before
+--- releasing them, gets fresh runs rather than overwrite ones that may still
+--- be read.
+--- @type canvas.raster.Runs?
+local spare_runs = new_runs(1024)
+
+--- Hand back the runs a scan returned, for the next scan to reuse.
+--- @param runs canvas.raster.Runs
+function M.release(runs) spare_runs = runs end
 
 --------------------------------------------------------------------------------
 -- Deposits
@@ -99,14 +163,15 @@ local function deposit(acc, lo, hi, cw, bh, x0, y0, x1, y1)
     local dy = math.min(y + 1, y1) - math.max(y, y0)
     local xnext = math.min(math.max(x + dxdy * dy, xlo), xhi)
     local d = dy * dir
-    local xa, xb = x, xnext
-    if xa > xb then
-      xa, xb = xb, xa
-    end
+    -- min and max rather than `if`s: LuaJIT compiles them without a branch,
+    -- and every branch in this loop is a way out of its compiled trace. Past
+    -- 100 such side traces LuaJIT stops compiling more, and the rows that
+    -- leave by the rest run in the interpreter, which was a third of a frame.
+    local xa, xb = math.min(x, xnext), math.max(x, xnext)
     local fa = math.floor(xa)
     local ia, ib = fa, math.ceil(xb)
-    if ia < lo[y] then lo[y] = ia end
-    if ib + 1 > hi[y] then hi[y] = ib + 1 end
+    lo[y] = math.min(lo[y], ia)
+    hi[y] = math.max(hi[y], ib + 1)
     if ib <= ia + 1 then
       -- The piece stays inside one cell: split its area between that cell and
       -- the next by where its midpoint falls.
@@ -188,32 +253,38 @@ function M.bounds(polylines)
   return minx, miny, maxx, maxy
 end
 
---- @alias canvas.FillRule 'nonzero'|'evenodd'
-
 --- Compute the coverage of closed polylines over a `w` x `h` grid of pixels,
---- and call `visit(ctx, y, x_first, x_last, cov)` for each run of pixels in a row
---- that share one coverage `cov` in 0..1. Pixels in no run have none.
+--- as runs of pixels in a row that share one coverage in 0..1. Pixels in no
+--- run have none. Pass the runs to `release` once they have been read.
 ---
 --- Runs rather than single pixels are what keep a fill cheap: coverage only
 --- changes in cells an edge passed through, so a shape's interior arrives as
---- one call per row instead of one per pixel.
+--- one run per row instead of one per pixel.
+---
+--- The scan records runs rather than handing each to a callback, so that its
+--- loop compiles apart from what the caller does with them. LuaJIT compiles a
+--- loop together with the functions it calls, specialized for the first case it
+--- meets; a callback that blended pixels made every blend mode and paint kind
+--- branch off that one compiled loop, until LuaJIT discarded all compiled code
+--- and recompiled it, over and over, and some runs fell back to the
+--- interpreter at 5x the frame time.
 ---
 --- Every polyline counts as closed: the last point joins the first.
 --- @param polylines canvas.Polyline[]
 --- @param w integer
 --- @param h integer
 --- @param rule canvas.FillRule
---- @param visit fun(ctx: table, y: integer, x_first: integer, x_last: integer, cov: number)
---- @param ctx table Passed to `visit`. Callers keep `visit` a stable,
----   module-level function and put their state here, because creating a
----   closure per call is something LuaJIT cannot compile: traces through the
----   caller kept aborting, and one frame in five ran 15x slower.
-function M.scan(polylines, w, h, rule, visit, ctx)
+--- @return canvas.raster.Runs
+function M.scan(polylines, w, h, rule)
+  local runs = spare_runs or new_runs(1024)
+  spare_runs = nil
+  runs.n = 0
+
   local evenodd = rule == 'evenodd'
   local minx, miny, maxx, maxy = M.bounds(polylines)
   local bx0, by0 = math.max(0, math.floor(minx)), math.max(0, math.floor(miny))
   local bx1, by1 = math.min(w, math.ceil(maxx)), math.min(h, math.ceil(maxy))
-  if bx1 <= bx0 or by1 <= by0 then return end
+  if bx1 <= bx0 or by1 <= by0 then return runs end
 
   local bw, bh = bx1 - bx0, by1 - by0
   -- Two spare cells per row: a segment clipped to the right edge deposits at
@@ -270,18 +341,19 @@ function M.scan(polylines, w, h, rule, visit, ctx)
             c = 1
           end
           if c ~= run_c then
-            if run_c > 0 and x > run_x then visit(ctx, py, bx0 + run_x, bx0 + x - 1, run_c) end
+            if run_c > 0 and x > run_x then push(runs, py, bx0 + run_x, bx0 + x - 1, run_c) end
             run_x, run_c = x, c
           end
         end
       end
       local last = math.min(hi, bw - 1)
-      if run_c > 0 and last >= run_x then visit(ctx, py, bx0 + run_x, bx0 + last, run_c) end
+      if run_c > 0 and last >= run_x then push(runs, py, bx0 + run_x, bx0 + last, run_c) end
       ffi.fill(acc + row + lo, (hi - lo + 1) * 8)
       span_lo[y], span_hi[y] = 0x7FFFFFFF, -1
     end
   end
   spare = buf
+  return runs
 end
 
 return M
