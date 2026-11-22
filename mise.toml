@@ -44,6 +44,17 @@ VIMRUNTIME = { value = "{{ exec(command='nvim --clean --headless +\"lua io.stdou
 [tasks]
 fmt = "stylua ."
 "fmt:check" = "stylua --check ."
+"download-wgpu" = '''
+cat <<EOF | nvim --clean -l -
+vim.go.rtp = vim.fn.getcwd() .. ',' .. vim.go.rtp
+local path, why = require('canvas.wgpu').download()
+if not path then
+  io.stderr:write(why, '\n')
+  os.exit(1)
+end
+print(path)
+EOF
+'''
 
 [tasks.lint]
 run = "emmylua_check --warnings-as-errors ."
@@ -62,7 +73,7 @@ tool="aqua:neovim/neovim@$usage_version"
 mise install "$tool"
 # The nightly tag moves, so refresh it when its checksum changed.
 [ "$usage_version" = nightly ] && { mise upgrade "$tool" >/dev/null 2>&1 || true; }
-mise exec "$tool" -- nvim --clean -l lua/canvas/vendor/test.lua ${usage_coverage:+--coverage}
+mise exec "$tool" -- nvim --clean -l lua/canvas/vendor/test.lua ${usage_coverage:+--coverage} --isolate=file
 '''
 
 # The library needs no Neovim API, so the suite runs on the pinned stable

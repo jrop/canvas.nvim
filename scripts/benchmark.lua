@@ -4,8 +4,8 @@
 ---
 ---   scripts/benchmark.lua [options] [workload ...]
 ---
----   --runs N      processes per workload and checkout (default 8)
----   --frames N    timed frames per process (default 200)
+---   --runs N      processes per workload and checkout (default 5)
+---   --seconds S   how long each process times frames (default 0.25)
 ---   --ref REF     also run REF's library, e.g. HEAD or main, and compare
 ---   --jit OPT     pass OPT to jit.opt.start in every process, e.g.
 ---                 `maxmcode=4096`; repeatable
@@ -23,6 +23,11 @@
 --- versions comparable. With `--ref`, the two checkouts alternate process by
 --- process, so a machine that slows down mid-run slows both alike.
 ---
+--- So more processes sharpen a comparison, and longer ones do not: frames in
+--- one process vary far less than processes do. Each process therefore times
+--- frames for a fixed time, at least 10 of them, rather than a fixed number,
+--- which kept a slow workload such as `png-encode` running 3.5 s a process.
+---
 --- The workloads always come from the working tree's `scripts/workloads.lua`;
 --- only the library under test changes. Each process
 --- also hashes the output of a fixed set of frames, so a refactor that should
@@ -33,7 +38,7 @@ local tree = vim.fn.fnamemodify(here, ':p:h:h')
 local Workloads = dofile(tree .. '/scripts/workloads.lua')
 local args = dofile(tree .. '/lua/canvas/vendor/args.lua')
 
-local USAGE = 'usage: scripts/benchmark.lua [--runs N] [--frames N] [--ref REF] '
+local USAGE = 'usage: scripts/benchmark.lua [--runs N] [--seconds S] [--ref REF] '
   .. '[--jit OPT] [--list] [workload ...]'
 
 --- What the command line says. `--child` is not for people: it is how the
@@ -41,7 +46,7 @@ local USAGE = 'usage: scripts/benchmark.lua [--runs N] [--frames N] [--ref REF] 
 --- @class canvas.scripts.BenchmarkOpts
 --- @field _ string[] Workload names.
 --- @field ['--runs']? integer
---- @field ['--frames']? integer
+--- @field ['--seconds']? number
 --- @field ['--ref']? string
 --- @field ['--jit']? string[]
 --- @field ['--list']? boolean
@@ -49,7 +54,7 @@ local USAGE = 'usage: scripts/benchmark.lua [--runs N] [--frames N] [--ref REF] 
 
 local ok, parsed = pcall(args.parse, {
   ['--runs'] = 'number',
-  ['--frames'] = 'number',
+  ['--seconds'] = 'number',
   ['--ref'] = 'string',
   ['--jit'] = { 'string' },
   ['--list'] = 'boolean',
@@ -60,7 +65,7 @@ if not ok then
   os.exit(1)
 end
 local opts = parsed --[[@as canvas.scripts.BenchmarkOpts]]
-local frames = opts['--frames'] or 200
+local seconds = opts['--seconds'] or 0.25
 local jit_opts = opts['--jit'] or {}
 
 --------------------------------------------------------------------------------
@@ -106,23 +111,29 @@ local function child(root, name)
   local workload = Workloads.find(Workloads.load(root), name)
 
   local run = workload.setup()
-  -- Warm up, so the timed frames measure compiled code rather than the
-  -- compiler. Frames past the timed ones keep the warm-up's frames out of the
-  -- timed set's pattern.
-  for i = 1, 30 do
-    run.frame(frames + i)
-  end
+  local budget = seconds * 1e9
   -- A GPU only starts drawing when a call submits it, so each frame waits for
   -- its work, as a caller reading the frame would. On the CPU it is a no-op,
   -- and a ref's library from before `flush` existed skips it.
   local flush = require('canvas').flush or function() end
+  -- Warm up, so the timed frames measure compiled code rather than the
+  -- compiler: 30 frames, or the budget, whichever ends first. Frames numbered
+  -- past 1000 keep the warm-up's frames out of the timed set's pattern.
   local t0 = vim.uv.hrtime()
-  for i = 1, frames do
-    run.frame(i)
+  for i = 1, 30 do
+    run.frame(1000 + i)
     flush()
+    if vim.uv.hrtime() - t0 > budget then break end
   end
+  local frames = 0
+  t0 = vim.uv.hrtime()
+  repeat
+    frames = frames + 1
+    run.frame(frames)
+    flush()
+  until frames >= 10 and vim.uv.hrtime() - t0 > budget
   local ms = (vim.uv.hrtime() - t0) / 1e6 / frames
-  io.stdout:write(vim.json.encode { ms = ms, digest = digest(workload, 20) }, '\n')
+  io.stdout:write(vim.json.encode { ms = ms, digest = digest(workload, 5) }, '\n')
 end
 
 --------------------------------------------------------------------------------
@@ -145,7 +156,7 @@ end
 --- @return { ms: number, digest: string }
 local function sample(root, name)
   local cmd =
-    { vim.v.progpath, '--clean', '-l', here, '--child', root, '--frames', tostring(frames) }
+    { vim.v.progpath, '--clean', '-l', here, '--child', root, '--seconds', tostring(seconds) }
   for _, o in ipairs(jit_opts) do
     vim.list_extend(cmd, { '--jit', o })
   end
@@ -171,7 +182,7 @@ end
 --- @field digests table<string, true>
 
 local function parent()
-  local runs, ref = opts['--runs'] or 8, opts['--ref']
+  local runs, ref = opts['--runs'] or 5, opts['--ref']
   local names = opts._
   if opts['--list'] then
     for _, w in ipairs(Workloads.load(tree)) do
@@ -189,7 +200,7 @@ local function parent()
   local checkouts = { { label = 'tree', root = tree } }
   if ref then table.insert(checkouts, 1, { label = ref, root = Workloads.export(tree, ref) }) end
 
-  print(('%d processes x %d frames each; ms/frame as median, best, worst'):format(runs, frames))
+  print(('%d processes x %.2f s each; ms/frame as median, best, worst'):format(runs, seconds))
   for _, name in ipairs(names) do
     print(('\n%s'):format(name))
     --- @type table<string, canvas.scripts.Samples>

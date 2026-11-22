@@ -16,10 +16,12 @@
 ---    2000-pixel row cell by cell leaves the frame waiting on it: the row goes
 ---    through shared memory a block at a time, each thread sums its own run of
 ---    the block, those totals become running totals, and each thread walks its
----    run again from its total. Text has no edges: instead,
----    `glyphs_main` runs one thread per pixel of a text command's box, and
----    stores the area of the set glyph cells over the pixel, capped at 1, which
----    is what the CPU's exact-area rasterizer gives those cells' rectangles.
+---    run again from its total. Text has no edges: instead, `glyphs_main`,
+---    once per font, covers every text command in it at once, one workgroup
+---    per 16x16 tile of a command's box that glyphs reach. Each thread stores the area of the set
+---    glyph cells over its pixel, capped at 1, which is what the CPU's
+---    exact-area rasterizer gives those cells' rectangles. It loops over only
+---    the glyphs its tile lists, rather than every glyph of the command.
 --- 3. `composite_main` (images) or `mask_main` (masks), once per run of
 ---    commands drawing into the same target. One workgroup per 16x16 tile and
 ---    one thread per pixel (per 4 pixels of a mask): the thread reads its pixel
@@ -57,14 +59,8 @@ struct Cmd {
   x0: f32, y0: f32, stepx: f32, stepy: f32,
   // 1 when the run's clip mask limits it.
   clip: u32,
-  // Text: its glyphs' first entry in `glyph_at`, their count, and the size
-  // of one glyph pixel.
-  gfirst: u32, gcount: u32, gscale: f32,
-}
-
-// Which command a `glyphs_main` pass is for.
-struct Text {
-  cmd: u32, pad0: u32, pad1: u32, pad2: u32,
+  // Text: the size of one glyph pixel.
+  gscale: f32,
 }
 
 // One run of commands drawing into one target. Must match canvas_gpu_run.
@@ -106,7 +102,10 @@ struct Batch {
 // its height, unused), then every glyph's rows, one word each, the leftmost
 // pixel in the highest of `width` bits.
 @group(0) @binding(13) var<storage, read> font: array<u32>;
-@group(0) @binding(14) var<uniform> text: Text;
+// The tiles of the text commands' boxes that glyphs reach, in one font: the
+// command, the tile's number in its box, row by row, and the first and count
+// of the glyphs in `glyph_at` that reach it.
+@group(0) @binding(14) var<storage, read> glyph_tiles: array<vec4<u32>>;
 // The commands with rows, in the order of their rows: narrow ones first.
 @group(0) @binding(15) var<storage, read> order: array<u32>;
 
@@ -335,18 +334,28 @@ fn scan_main(
   }
 }
 
-// A text command's coverage: one thread per pixel of its box. Glyph cells
-// do not overlap within a glyph, and where glyphs overlap the areas add, then
+// Text commands' coverage: one workgroup per tile in `glyph_tiles`, and one
+// thread per pixel of it, summing the glyphs the tile lists. Glyph cells do
+// not overlap within a glyph, and where glyphs overlap the areas add, then
 // saturate, as the CPU's rasterizer sums and caps the rectangles' areas.
-@compute @workgroup_size(8, 8)
-fn glyphs_main(@builtin(global_invocation_id) id: vec3<u32>) {
-  let c = cmds[text.cmd];
-  let x = c.bx0 + id.x;
-  let y = c.by0 + id.y;
+@compute @workgroup_size(TILE, TILE)
+fn glyphs_main(
+  @builtin(workgroup_id) wg: vec3<u32>,
+  @builtin(local_invocation_id) l: vec3<u32>,
+) {
+  // The dispatch wraps into rows of WRAP workgroups, so the last row can run
+  // past the list.
+  let i = wg.y * WRAP + wg.x;
+  if (i >= arrayLength(&glyph_tiles)) { return; }
+  let t = glyph_tiles[i];
+  let c = cmds[t.x];
+  let cols = (c.bx1 - c.bx0 + TILE - 1u) / TILE;
+  let x = c.bx0 + t.y % cols * TILE + l.x;
+  let y = c.by0 + t.y / cols * TILE + l.y;
   if (x >= c.bx1 || y >= c.by1) { return; }
   let s = c.gscale;
   var cov = 0.0;
-  for (var k = c.gfirst; k < c.gfirst + c.gcount; k++) {
+  for (var k = t.z; k < t.z + t.w; k++) {
     let g = glyph_at[k];
     let info = u32(g.z) * 4u;
     let rows = font[info];

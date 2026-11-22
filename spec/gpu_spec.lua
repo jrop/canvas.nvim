@@ -6,6 +6,8 @@
 
 local Test = require 'canvas.vendor.test'
 local canvas = require 'canvas'
+-- See spec/support/tiny_font.lua for its glyphs.
+local tiny = require 'spec.support.tiny_font'
 local describe, it, pending = Test.describe, Test.it, Test.pending
 local assert = Test.assert
 local color = canvas.color
@@ -325,6 +327,47 @@ describe('the GPU backend', function()
         mode = 'add',
       })
       img:text('over', 8, 14, '#ffffffc0', { scale = 1.25 })
+      return img
+    end)
+  end)
+
+  it('draws a frame of many more labels than one batch holds, in two fonts', function()
+    same(function()
+      local img = canvas.image(96, 64, color.rgb(10, 10, 20))
+      for i = 0, 599 do
+        local x, y = (i * 29) % 90 - 4, (i * 13) % 64 - 3
+        img:text(
+          i % 3 == 0 and 'Ag?' or ('w%d'):format(i),
+          x + 0.25,
+          y + 0.5,
+          color.rgb(i % 256, 200, 120, 160),
+          {
+            font = i % 2 == 0 and tiny or nil,
+            scale = 0.5 + (i % 4) * 0.5,
+            mode = i % 5 == 0 and 'add' or 'over',
+          }
+        )
+      end
+      return img
+    end)
+  end)
+
+  it('draws text cut off by every edge as the CPU does', function()
+    same(function()
+      local img = canvas.image(40, 20)
+      -- Each line starts before the left edge and ends past the right one;
+      -- the first starts above the top, and the last ends below the bottom.
+      img:text('cut off on every side\nand here too\nand below', -13.5, -5.25, color.WHITE, {
+        scale = 1.5,
+      })
+      return img
+    end)
+  end)
+
+  it('draws large glyphs over many tiles, with empty lines between, as the CPU does', function()
+    same(function()
+      local img = canvas.image(96, 96, color.rgb(30, 0, 30))
+      img:text('W\n\n\ni!', 3.5, 1, color.rgb(255, 240, 200), { scale = 5.25, line_height = 22 })
       return img
     end)
   end)

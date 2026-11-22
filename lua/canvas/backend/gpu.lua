@@ -52,12 +52,8 @@ typedef struct canvas_gpu_cmd {
   uint32_t sx, sy, sw, sh, sstride, nearest;
   float x0, y0, stepx, stepy;
   uint32_t clip;
-  uint32_t gfirst, gcount; float gscale;
+  float gscale;
 } canvas_gpu_cmd;
-typedef struct canvas_gpu_text {
-  uint32_t cmd;
-  uint32_t pad[3];
-} canvas_gpu_text;
 typedef struct canvas_gpu_run {
   uint32_t tx, ty, tw, th, stride;
   uint32_t ox, oy, tiles_x, tiles_y, tiles;
@@ -145,7 +141,7 @@ local got = {}
 --- @return any
 local function callback(split, real, fn) return ffi.cast(real, ffi.cast(split, fn)) end
 
-local on_adapter, on_device, on_error, on_map, on_pop
+local on_adapter, on_device, on_error, on_map, on_done, on_pop
 
 --- Create the callbacks once. LuaJIT has a fixed number of callback slots and
 --- never frees one by itself.
@@ -173,6 +169,13 @@ local function callbacks()
   on_map = callback('canvas_wgpu_BufferMapCallback', 'WGPUBufferMapCallback', function(status, a, b)
     got.map_status, got.map_message = status, C.message(a, b)
   end)
+  on_done = callback(
+    'canvas_wgpu_QueueWorkDoneCallback',
+    'WGPUQueueWorkDoneCallback',
+    function(status, a, b)
+      got.done_status, got.done_message = status, C.message(a, b)
+    end
+  )
   on_pop = callback(
     'canvas_wgpu_PopErrorScopeCallback',
     'WGPUPopErrorScopeCallback',
@@ -206,11 +209,14 @@ end
 --- @private
 function M._break() got.sabotage = true end
 
+-- How long any wait on the GPU, for the device or for its work, may take
+-- before it gives up: far longer than any frame takes.
+local DEADLINE_NS = 5e9
+
 --- Process events until `ready()` holds, or fail after five seconds: the wait
 --- for the adapter and the device, which `init` requests once. Callbacks fire
 --- inside the polls, so the JIT stays off here; see rule 3. Waits for the
---- GPU's work do not come here: they block on their submission instead, see
---- `wait`.
+--- GPU's work do not come here; see `wait`.
 --- @param ready fun(): boolean
 --- @param what string
 local function pump(ready, what)
@@ -218,41 +224,64 @@ local function pump(ready, what)
   while not ready() do
     lib.wgpuInstanceProcessEvents(instance)
     check(what)
-    if vim.uv.hrtime() - start > 5e9 then fail('timed out waiting for ' .. what) end
+    if vim.uv.hrtime() - start > DEADLINE_NS then fail('timed out waiting for ' .. what) end
     vim.uv.sleep(1)
   end
 end
 jit.off(pump)
 
---- The latest submission, which `flush` waits for.
+--- The latest submission, which a blocking poll waits for, on Windows.
 local last = new 'WGPUSubmissionIndex[1]'
 local submitted = false
 
---- Submit one command buffer, and return its submission's index.
+--- Submit one command buffer.
 --- @param commands any `WGPUCommandBuffer[1]`
---- @return any index `WGPUSubmissionIndex[1]`, for `wait`.
 local function submit(commands)
-  local index = new 'WGPUSubmissionIndex[1]'
-  index[0] = lib.wgpuQueueSubmitForIndex(queue, 1, commands)
-  last[0], submitted = index[0], true
-  return index
+  last[0], submitted = lib.wgpuQueueSubmitForIndex(queue, 1, commands), true
 end
 
---- Block until submission `index` has finished on the GPU, then run the
---- callbacks it completed.
+-- A sleep shorter than a millisecond, for `wait`: the C library's `usleep`,
+-- under a private name, as `canvas.zlib` declares its functions, so that
+-- another module's declaration of it cannot clash. Windows has none.
+local nap = nil --- @type fun(us: integer)?
+if jit.os ~= 'Windows' then
+  ffi.cdef 'int canvas_gpu_usleep(unsigned int usec) __asm__("usleep");'
+  nap = ffi.C.canvas_gpu_usleep
+end
+-- How long a wait naps between polls.
+local NAP_US = 50
+
+--- Poll the device and run the callbacks it completed until `ready()` holds:
+--- the callback that reports the caller's work done has fired.
 ---
---- The blocking poll lets the driver sleep until the GPU is done, so the CPU
---- neither spins nor oversleeps, and it waits for that one submission rather
---- than everything queued after it. It has no deadline: a GPU that stops
---- answering hangs the caller, which is rarer and cheaper than spinning on
---- every frame. The callbacks fire inside these calls, so the JIT stays off
---- here; see rule 3.
---- @param index any `WGPUSubmissionIndex[1]`
+--- It polls without blocking, napping between polls. wgpu-native's blocking
+--- poll oversleeps on macOS: a frame of one tiny fill took 1.6 ms with it,
+--- 1.3 ms of that waiting for a GPU that was done in about 0.35 ms, and
+--- 0.41 ms with 50 µs naps, at half the CPU time. The poll's own answer, that
+--- the queue is empty, is no sign the work is done: Mesa's Vulkan driver on
+--- Linux gives it before the GPU finishes, and the readback then held
+--- pixels not yet drawn. So the wait ends on a callback instead. Napping
+--- also lets the wait give up, so a GPU that stops answering fails over to
+--- the CPU after five seconds instead of hanging Neovim. Windows has no
+--- shorter sleep than a millisecond, so there each poll blocks until the
+--- latest submission is done, with no deadline. The callbacks fire inside
+--- these calls, so the JIT stays off here; see rule 3.
+--- @param ready fun(): boolean
 --- @param what string
-local function wait(index, what)
-  lib.wgpuDevicePoll(device, 1, index)
-  lib.wgpuInstanceProcessEvents(instance)
-  check(what)
+local function wait(ready, what)
+  local deadline = vim.uv.hrtime() + DEADLINE_NS
+  while true do
+    if nap then
+      lib.wgpuDevicePoll(device, 0, nil)
+    else
+      lib.wgpuDevicePoll(device, 1, last)
+    end
+    lib.wgpuInstanceProcessEvents(instance)
+    check(what)
+    if ready() then return end
+    if vim.uv.hrtime() > deadline then fail('timed out waiting for ' .. what) end
+    if nap then nap(NAP_US) end
+  end
 end
 jit.off(wait)
 
@@ -457,20 +486,34 @@ function M.surface(w, h, format)
   return { w = w, h = h, format = format, buffer = b, stride = stride, size = size }
 end
 
---- Map `stage` for reading once submission `index`, which fills it, has
+--- Wait until every submission so far has finished on the GPU. The queue
+--- reports that through a callback, so the JIT stays off here.
+local function finish()
+  got.done_status = nil
+  lib.wgpuQueueOnSubmittedWorkDone(queue, {
+    mode = C.CallbackMode_AllowProcessEvents,
+    callback = on_done,
+  })
+  wait(function() return got.done_status ~= nil end, 'submitted work')
+  if got.done_status ~= C.QueueWorkDoneStatus_Success then
+    fail('waiting for submitted work failed: ' .. tostring(got.done_message))
+  end
+end
+jit.off(finish)
+
+--- Map `stage` for reading once the latest submission, which fills it, has
 --- finished, and copy its first `size` bytes out. The map reports through a
 --- callback, so the JIT stays off here.
 --- @param stage any
 --- @param size integer
---- @param index any `WGPUSubmissionIndex[1]`
 --- @return canvas.Ptr
-local function mapped(stage, size, index)
+local function mapped(stage, size)
   got.map_status = nil
   lib.wgpuBufferMapAsync(stage, C.MapMode_Read, 0, size, {
     mode = C.CallbackMode_AllowProcessEvents,
     callback = on_map,
   })
-  wait(index, 'a readback')
+  wait(function() return got.map_status ~= nil end, 'a readback')
   if got.map_status ~= C.MapAsyncStatus_Success then
     fail('mapping a readback failed: ' .. tostring(got.map_message))
   end
@@ -491,10 +534,10 @@ local function download(s)
   lib.wgpuCommandEncoderCopyBufferToBuffer(encoder, s.buffer, 0, stage, 0, s.size)
   local commands = new('WGPUCommandBuffer[1]', { lib.wgpuCommandEncoderFinish(encoder, nil) })
   settle 'recording a readback'
-  local index = submit(commands)
+  submit(commands)
   lib.wgpuCommandBufferRelease(commands[0])
   lib.wgpuCommandEncoderRelease(encoder)
-  return mapped(stage, s.size, index)
+  return mapped(stage, s.size)
 end
 
 --- Upload `rows` rows of `row` bytes each from `p`, `stride` bytes apart, into
@@ -572,7 +615,7 @@ end
 function M.flush()
   guard()
   drain()
-  if submitted then wait(last, 'submitted work') end
+  if submitted then finish() end
 end
 
 --------------------------------------------------------------------------------
@@ -580,10 +623,11 @@ end
 --------------------------------------------------------------------------------
 
 -- A command makes no GPU call. It is recorded into the batch below, and
--- `drain` draws the whole batch in a fixed number of passes, whatever the
--- number of commands: one deposit pass over every command's edges, one scan
--- pass over every command's rows, and one composite pass per run of
--- commands drawing into the same target. Each wgpu call costs far more than
+-- `drain` draws the whole batch in a few passes, whatever the number of
+-- commands: one deposit pass over every command's edges, one scan pass over
+-- every command's rows, one glyphs pass per font over every text command's
+-- tiles, and one composite pass per run of commands drawing into the same
+-- target. Each wgpu call costs far more than
 -- the Lua that records a command, and every pass gives the GPU work for many
 -- threads at once: a pass per command left it mostly idle, e.g. ten threads
 -- walking a 600-pixel row each for a line of text.
@@ -591,7 +635,6 @@ end
 -- `or 0` only for the type checker: the structs are declared above.
 local CMD = ffi.sizeof 'canvas_gpu_cmd' or 0
 local RUN = ffi.sizeof 'canvas_gpu_run' or 0
-local TEXT = ffi.sizeof 'canvas_gpu_text' or 0
 local BATCH = ffi.sizeof 'canvas_gpu_batch' or 0
 -- Uniform bindings must start at a multiple of 256 bytes (WebGPU's default
 -- `minUniformBufferOffsetAlignment`), so each run's parameters take a slot.
@@ -614,6 +657,7 @@ local owners = scratch(STORAGE)
 local row_order = scratch(STORAGE)
 local luts = scratch(STORAGE)
 local glyph_positions = scratch(STORAGE)
+local glyph_tiles = scratch(STORAGE)
 local ranges = scratch(STORAGE)
 local tile_lists = scratch(STORAGE)
 -- The accumulation cells: every command's region of a batch, cleared at the
@@ -621,7 +665,6 @@ local tile_lists = scratch(STORAGE)
 local accumulator = scratch(STORAGE)
 local batch_uniform = scratch(UNIFORM)
 local run_uniforms = scratch(UNIFORM)
-local text_uniforms = scratch(UNIFORM)
 
 --- An FFI array that grows by doubling, and how many of its elements are used.
 --- @class canvas.gpu.Array
@@ -660,7 +703,11 @@ end
 --- @field dst canvas.gpu.Surface
 --- @field src? canvas.gpu.Surface
 --- @field clip? canvas.gpu.Surface
---- @field font? canvas.gpu.Font A text command's font, drawn by `glyphs_main`.
+
+--- One font's tiles in a batch.
+--- @class canvas.gpu.FontTiles
+--- @field font canvas.gpu.Font
+--- @field tiles integer[]
 
 --- The commands recorded since the last drain.
 local batch = {
@@ -671,6 +718,9 @@ local batch = {
   owners = array 'uint32_t',
   -- Every text command's glyphs as `x, y, index, 0`.
   glyphs = array 'float',
+  -- Each font the text commands use, in the order first used, with its
+  -- tiles, see `glyphs`: one glyphs pass per font draws them.
+  font_tiles = {}, --- @type canvas.gpu.FontTiles[]
   -- The gradient tables the commands read, once each, and their places.
   luts = {}, --- @type any[]
   lut_of = {}, --- @type table<canvas.Gradient, integer>
@@ -682,6 +732,7 @@ local batch = {
 --- Empty the batch, keeping the arrays' memory.
 local function reset()
   batch.entries, batch.luts, batch.lut_of = {}, {}, {}
+  batch.font_tiles = {}
   batch.edges.n, batch.owners.n, batch.glyphs.n = 0, 0, 0
   batch.cells, batch.rows = 0, 0
 end
@@ -811,15 +862,13 @@ end
 --- @param mode canvas.BlendMode
 --- @param opacity number
 --- @param clip? canvas.Target
---- @param gf? canvas.gpu.Font A text command's font, when `glyphs` covers it.
-local function record(t, c, painter, mode, opacity, clip, gf)
+local function record(t, c, painter, mode, opacity, clip)
   c.mode, c.opacity = MODES[mode], opacity
   --- @type canvas.gpu.Entry
   local e = {
     cmd = c,
     target = t,
     dst = t._surface --[[@as canvas.gpu.Surface]],
-    font = gf,
   }
   if painter then set_paint(c, e, painter) end
   if clip then
@@ -876,9 +925,33 @@ local function shape(t, polylines, rule)
   return c
 end
 
+--- The first and last of `count` tiles, from pixel `origin`, that something
+--- starting at `start` and `size` pixels long reaches: every pixel it covers
+--- any part of.
+--- @param start number
+--- @param size number
+--- @param origin integer
+--- @param count integer
+--- @return integer first
+--- @return integer last
+local function span(start, size, origin, count)
+  local first = math.floor((math.floor(start) - origin) / TILE)
+  local last = math.floor((math.ceil(start + size) - 1 - origin) / TILE)
+  return math.max(0, first), math.min(count - 1, last)
+end
+
 --- A command covering untransformed text by its glyphs, in font `gf`: no
---- edges, just each glyph's place in the batch, and a region `glyphs_main`
---- fills with the coverage. Nil when the text reaches no pixel.
+--- edges, just each glyph's place in the batch, a region `glyphs_main` fills
+--- with the coverage, and the tiles of its box it does that in. Nil when the
+--- text reaches no pixel.
+---
+--- Each tile is listed as `command, tile, first glyph, glyph count`, where
+--- `tile` numbers the box's tiles row by row and the glyphs are the range of
+--- the command's glyphs that reach it, which is all the shader loops over. A
+--- line's glyphs run left to right, so the range holds few more glyphs than
+--- reach the tile, where looping over every glyph of the command would cost a
+--- 110-character line 110 per pixel. Tiles no glyph reaches are left out,
+--- because the accumulator starts at no coverage.
 --- @param cmd canvas.TextCommand
 --- @param gf canvas.gpu.Font
 --- @return any? cmd canvas_gpu_cmd
@@ -893,15 +966,49 @@ local function glyphs(cmd, gf)
   local c = boxed(cmd.target, minx, miny, maxx, maxy)
   if not c then return nil end
   region(c, false)
+  c.gscale = scale
 
+  -- Each tile's first and last glyph, by the pixels each glyph reaches.
+  local cols = math.ceil((c.bx1 - c.bx0) / TILE)
+  local rows = math.ceil((c.by1 - c.by0) / TILE)
+  local first, last = {}, {} --- @type table<integer, integer>, table<integer, integer>
   local list = batch.glyphs
   local data, k = grow(list, #placed * 4), list.n
-  c.gfirst, c.gcount, c.gscale = k / 4, #placed, scale
   for _, at in ipairs(placed) do
-    data[k], data[k + 1], data[k + 2], data[k + 3] = at.x, at.y, gf.index[at.glyph], 0
+    local g = at.glyph
+    local glyph = k / 4
+    --- @cast glyph integer
+    data[k], data[k + 1], data[k + 2], data[k + 3] = at.x, at.y, gf.index[g], 0
     k = k + 4
+    local c0, c1 = span(at.x, g.w * scale, c.bx0, cols)
+    local r0, r1 = span(at.y, g.h * scale, c.by0, rows)
+    for r = r0, r1 do
+      for col = c0, c1 do
+        local t = r * cols + col
+        first[t] = first[t] or glyph
+        last[t] = glyph
+      end
+    end
   end
   list.n = k
+
+  local group --- @type canvas.gpu.FontTiles?
+  for _, g in ipairs(batch.font_tiles) do
+    if g.font == gf then group = g end
+  end
+  if not group then
+    group = { font = gf, tiles = {} }
+    batch.font_tiles[#batch.font_tiles + 1] = group
+  end
+  -- The command is the next entry, as `shape`'s edges are.
+  local tiles, index = group.tiles, #batch.entries
+  for t = 0, cols * rows - 1 do
+    local f = first[t]
+    if f then
+      local n = #tiles
+      tiles[n + 1], tiles[n + 2], tiles[n + 3], tiles[n + 4] = index, t, f, last[t] - f + 1
+    end
+  end
   return c
 end
 
@@ -929,9 +1036,9 @@ function M.draw(cmd)
   if gf then
     c = glyphs(d --[[@as canvas.TextCommand]], gf)
   else
-    gf, c = nil, shape(t, command.outline(cmd))
+    c = shape(t, command.outline(cmd))
   end
-  if c then record(t, c, d.paint, d.mode, d.opacity, d.clip, gf) end
+  if c then record(t, c, d.paint, d.mode, d.opacity, d.clip) end
 end
 
 --- One run: consecutive commands drawing into the same target rectangle, with
@@ -1089,6 +1196,27 @@ local function words(list) return new('uint32_t[?]', #list, list) end
 --- @return [integer, any, integer, integer]
 local function in_use(binding, s) return { binding, s.buf, 0, s.used } end
 
+--- Every font's tiles in one list, to upload once, and where each font's
+--- tiles start in it. A storage binding's offset must be a multiple of 256
+--- bytes, i.e. 16 tiles, so each font's tiles start on one.
+--- @return integer[] words
+--- @return integer[] starts The first tile of each of `batch.font_tiles`.
+local function glyph_tiles_list()
+  local out, starts = {}, {} --- @type integer[], integer[]
+  for i, group in ipairs(batch.font_tiles) do
+    while #out % (SLOT / 4) ~= 0 do
+      out[#out + 1] = 0
+    end
+    local start = #out / 4
+    --- @cast start integer
+    starts[i] = start
+    for _, w in ipairs(group.tiles) do
+      out[#out + 1] = w
+    end
+  end
+  return out, starts
+end
+
 --- The passes recorded into one command buffer, and the objects to release
 --- once it is submitted.
 --- @class canvas.gpu.Frame
@@ -1127,16 +1255,7 @@ function drain()
   local order, narrow = number_rows(entries)
   local runs = runs_of(entries)
   local run_slots, range_list, tile_cmds = tile(entries, runs)
-  -- Each text command's slot, which names it to `glyphs_main`.
-  local texts = {} --- @type integer[]
-  for i, e in ipairs(entries) do
-    if e.font then texts[#texts + 1] = i end
-  end
-  local text_slots = new('uint8_t[?]', #texts * SLOT)
-  for k, i in ipairs(texts) do
-    local slot = ffi.cast('uint32_t *', text_slots + (k - 1) * SLOT) --[[@as canvas.Ptr]]
-    slot[0] = i - 1
-  end
+  local glyph_words, glyph_starts = glyph_tiles_list()
 
   -- One upload per buffer, and each font's bitmaps once ever.
   local packed = new('uint8_t[?]', #entries * CMD)
@@ -1153,6 +1272,7 @@ function drain()
   end
   put(luts, tables, #batch.luts * 1024)
   put(glyph_positions, batch.glyphs.data, batch.glyphs.n * 4)
+  put(glyph_tiles, words(glyph_words), #glyph_words * 4)
   put(ranges, words(range_list), #range_list * 4)
   put(tile_lists, words(tile_cmds), #tile_cmds * 4)
   local counts = new 'canvas_gpu_batch'
@@ -1160,9 +1280,8 @@ function drain()
   counts.narrow, counts.ordered = narrow, #order
   put(batch_uniform, counts, BATCH)
   put(run_uniforms, run_slots, #runs * SLOT)
-  put(text_uniforms, text_slots, #texts * SLOT)
-  for _, i in ipairs(texts) do
-    local gf = entries[i].font --[[@as canvas.gpu.Font]]
+  for _, group in ipairs(batch.font_tiles) do
+    local gf = group.font
     if not gf.buffer then
       gf.buffer = buffer(gf.size, STORAGE)
       lib.wgpuQueueWriteBuffer(queue, gf.buffer, 0, words(gf.words), #gf.words * 4)
@@ -1198,16 +1317,20 @@ function drain()
   if wide > 0 then
     dispatch(frame, 'scan_main', scan, math.min(wide, WRAP), math.ceil(wide / WRAP))
   end
-  for k, i in ipairs(texts) do
-    local e = entries[i] --[[@as canvas.gpu.Entry]]
-    local c, gf = e.cmd, e.font --[[@as canvas.gpu.Font]]
-    dispatch(frame, 'glyphs_main', {
-      in_use(0, cmds),
-      in_use(3, accumulator),
-      in_use(12, glyph_positions),
-      { 13, gf.buffer, 0, gf.size },
-      { 14, text_uniforms.buf, (k - 1) * SLOT, TEXT },
-    }, math.ceil((c.bx1 - c.bx0) / 8), math.ceil((c.by1 - c.by0) / 8))
+  -- One glyphs pass per font covers every text command in that font, a
+  -- workgroup per tile, wrapping as the scans do.
+  for i, group in ipairs(batch.font_tiles) do
+    local gf, count = group.font, #group.tiles / 4
+    --- @cast count integer
+    if count > 0 then
+      dispatch(frame, 'glyphs_main', {
+        in_use(0, cmds),
+        in_use(3, accumulator),
+        in_use(12, glyph_positions),
+        { 13, gf.buffer, 0, gf.size },
+        { 14, glyph_tiles.buf, glyph_starts[i] * 16, count * 16 },
+      }, math.min(count, WRAP), math.ceil(count / WRAP))
+    end
   end
   for ri, r in ipairs(runs) do
     local bindings = {

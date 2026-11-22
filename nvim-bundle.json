@@ -11,7 +11,7 @@
       "exclude": [
         "img/vendor/test.lua"
       ],
-      "ref": "v0.2.0",
+      "ref": "v0.2.2",
       "repo": "jrop/img.nvim"
     },
     "test": {

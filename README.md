@@ -361,6 +361,14 @@ the file and run `:luafile %`. It sizes each frame from `Img.cell_size()`, so th
 frame stays sharp, and it uses the copy of img.nvim vendored as a development
 dependency in `lua/canvas/vendor/img.lua`, so it needs nothing else installed.
 
+### Run the minimap example
+
+`examples/minimap.lua` draws a minimap of the current window's buffer along the
+window's right edge. It lays the buffer out with the built-in 8×8 font, colors
+each run by its treesitter capture, and shades the lines in view with a
+gradient. It runs under the same conditions and with the same vendored img.nvim
+as the animated example.
+
 ### Work on the library
 
 All tasks go through `mise`.
@@ -444,6 +452,7 @@ without instruction._
 | `lua/canvas/wgpu.lua`      | Fetches the pinned wgpu-native library the GPU backend draws through. |
 | `lua/canvas/wgpu_cdef.lua` | The FFI declarations of the wgpu-native functions a compute backend uses. |
 | `examples/canvas.lua`      | Animated Neovim demo that displays frames through img.nvim.    |
+| `examples/minimap.lua`     | A code minimap drawn with the built-in font and placed in its window. |
 | `scripts/workloads.lua`    | Fixed frame sequences that the benchmark and profiler run.     |
 | `scripts/benchmark.lua`    | Times workloads in fresh processes, and compares against a git ref. |
 | `scripts/profile.lua`      | Profiles one workload with LuaJIT's profiler and trace events. |

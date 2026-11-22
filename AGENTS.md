@@ -113,7 +113,8 @@ backend decides that its own way. The geometry modules (`path`, `font`,
   coverage comes from its whole box (`paint`), its glyphs (`glyphs`), or its
   edges (`shape`), and `record` adds it to the batch. `drain` (on any read,
   write, `edit`, or `flush`, or when the batch is full) draws the whole batch
-  in a fixed number of passes, so the GPU always has many threads to run:
+  in a few passes, however many commands it holds, so the GPU always has
+  many threads to run:
   - each command gets a region of the accumulation buffer, the size of its
     bounding box, and the buffer is cleared once;
   - `deposit_main`: one thread per edge of every command at once, adding
@@ -129,26 +130,34 @@ backend decides that its own way. The geometry modules (`path`, `font`,
     the commands in row order, which is what each row searches for its
     command. Dispatches wrap into a second dimension past 65,535 workgroups;
   - `glyphs_main`: for text that is not transformed (and whose glyphs fit 32
-    bits), one thread per pixel summing the area of the set glyph cells over
-    it, from each font's bitmaps, uploaded once; other text goes through
-    `command.outline`;
+    bits), one pass per font covers every text command in it: a workgroup per
+    16x16 tile of a command's box that glyphs reach, and one thread per pixel
+    summing the area of the set glyph cells over it, from each font's
+    bitmaps, uploaded once. `glyphs` lists each tile with the range of the
+    command's glyphs that reach it, so a pixel loops over a few glyphs rather
+    than the whole string. Other text goes through `command.outline`;
   - `composite_main` / `mask_main`: per run of commands into one target, one
     thread per pixel (per word of a mask) applying every command listed for
     its 16x16 tile, in order, with the CPU backend's blend formulas.
   Its output matches the CPU's within one level per channel. Keep the
-  shader's `Cmd`, `Run`, `Batch`, and `Text` structs and the `canvas_gpu_*`
-  ones in the same order. Each drain runs between `begin` (push error scopes)
+  shader's `Cmd`, `Run`, and `Batch` structs and the `canvas_gpu_*` ones in
+  the same order. Each drain runs between `begin` (push error scopes)
   and `settle` (pop them; fail on a caught error), and nothing is submitted
   after a caught error, because wgpu-native panics, ending Neovim, when
   submitted work uses an invalid object. Only the functions whose calls can
-  call back (`settle`, `wait`, `mapped`, and `init` with its `pump`) run with
+  call back (`settle`, `wait`, `finish`, `mapped`, and `init` with its `pump`) run with
   the JIT off: LuaJIT ends the process ("bad callback") when C calls back into
   Lua from a call compiled code made, and wgpu-native requires callbacks (a
   readback or an error without one panics). The scopes are what keep errors
-  from calling back from any other call. Every submit records its submission
-  index, and a wait (`wait`, for a readback or `flush`) blocks on exactly that
-  submission, so the driver sleeps until the GPU is done instead of the CPU
-  spinning.
+  from calling back from any other call. A wait (`wait`, for a readback or
+  `flush`) polls without blocking and naps 50 µs between polls, because
+  wgpu-native's blocking poll oversleeps by about a millisecond on macOS. It
+  ends on the callback that reports the work done (the readback's map, or
+  `wgpuQueueOnSubmittedWorkDone` for `flush`), never on the poll saying the
+  queue is empty, which Mesa's Vulkan driver says before the GPU finishes.
+  It fails after five seconds, so a GPU that stops answering hands over to
+  the CPU instead of hanging Neovim. Windows has no sleep that short, so
+  there each poll blocks, without the deadline.
 - **`lua/canvas/backend/cpu/init.lua`** — the CPU backend and the reference
   for every other: surfaces (FFI byte arrays, `rgba8` for images and `a8` for
   masks), `read`, `write`, `edit`, a no-op `flush`, and `draw`, which turns
@@ -244,6 +253,10 @@ backend decides that its own way. The geometry modules (`path`, `font`,
 - **`examples/canvas.lua`** — the animated Neovim demo. It draws each frame at
   the terminal's cell size and places it in its window with the vendored
   img.nvim, so it runs on every supported Neovim version.
+- **`examples/minimap.lua`** — a code minimap of the current window's buffer. It
+  lays the buffer out with the built-in font, colors runs by treesitter capture,
+  and shades the lines in view with a gradient, caching the text layer so only
+  the band and cursor line change on a scroll.
 
 ## Test environment
 

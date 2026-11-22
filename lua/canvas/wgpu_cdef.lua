@@ -32,6 +32,7 @@ typedef uint32_t WGPUInstanceFeatureName;
 typedef uint32_t WGPUMapAsyncStatus;
 typedef uint32_t WGPUPopErrorScopeStatus;
 typedef uint32_t WGPUPowerPreference;
+typedef uint32_t WGPUQueueWorkDoneStatus;
 typedef uint32_t WGPURequestAdapterStatus;
 typedef uint32_t WGPURequestDeviceStatus;
 typedef uint32_t WGPUSType;
@@ -155,6 +156,15 @@ typedef struct WGPUBufferMapCallbackInfo {
   void* userdata2;
 } WGPUBufferMapCallbackInfo;
 
+typedef void (*WGPUQueueWorkDoneCallback)(WGPUQueueWorkDoneStatus status, WGPUStringView message, void* userdata1, void* userdata2);
+typedef struct WGPUQueueWorkDoneCallbackInfo {
+  WGPUChainedStruct * nextInChain;
+  WGPUCallbackMode mode;
+  WGPUQueueWorkDoneCallback callback;
+  void* userdata1;
+  void* userdata2;
+} WGPUQueueWorkDoneCallbackInfo;
+
 typedef void (*WGPUPopErrorScopeCallback)(WGPUPopErrorScopeStatus status, WGPUErrorType type, WGPUStringView message, void* userdata1, void* userdata2);
 typedef struct WGPUPopErrorScopeCallbackInfo {
   WGPUChainedStruct * nextInChain;
@@ -238,6 +248,7 @@ void wgpuDevicePushErrorScope(WGPUDevice device, WGPUErrorFilter filter);
 WGPUFuture wgpuDevicePopErrorScope(WGPUDevice device, WGPUPopErrorScopeCallbackInfo callbackInfo);
 WGPUBuffer wgpuDeviceCreateBuffer(WGPUDevice device, WGPUBufferDescriptor const * descriptor);
 void wgpuQueueWriteBuffer(WGPUQueue queue, WGPUBuffer buffer, uint64_t bufferOffset, void const * data, size_t size);
+WGPUFuture wgpuQueueOnSubmittedWorkDone(WGPUQueue queue, WGPUQueueWorkDoneCallbackInfo callbackInfo);
 WGPUFuture wgpuBufferMapAsync(WGPUBuffer buffer, WGPUMapMode mode, size_t offset, size_t size, WGPUBufferMapCallbackInfo callbackInfo);
 void const * wgpuBufferGetConstMappedRange(WGPUBuffer buffer, size_t offset, size_t size);
 void wgpuBufferUnmap(WGPUBuffer buffer);
@@ -290,6 +301,7 @@ typedef void (*canvas_wgpu_RequestAdapterCallback)(WGPURequestAdapterStatus stat
 typedef void (*canvas_wgpu_RequestDeviceCallback)(WGPURequestDeviceStatus status, WGPUDevice device, MESSAGE, void* userdata1, void* userdata2);
 typedef void (*canvas_wgpu_UncapturedErrorCallback)(WGPUDevice const * device, WGPUErrorType type, MESSAGE, void* userdata1, void* userdata2);
 typedef void (*canvas_wgpu_BufferMapCallback)(WGPUMapAsyncStatus status, MESSAGE, void* userdata1, void* userdata2);
+typedef void (*canvas_wgpu_QueueWorkDoneCallback)(WGPUQueueWorkDoneStatus status, MESSAGE, void* userdata1, void* userdata2);
 typedef void (*canvas_wgpu_PopErrorScopeCallback)(WGPUPopErrorScopeStatus status, WGPUErrorType type, MESSAGE, void* userdata1, void* userdata2);
 ]]
 -- The outer parentheses keep gsub's second result, a count, out of cdef.
@@ -312,6 +324,7 @@ local M = {
   MapAsyncStatus_Success = 0x1,
   MapMode_Read = 0x1,
   PopErrorScopeStatus_Success = 0x1,
+  QueueWorkDoneStatus_Success = 0x1,
   RequestAdapterStatus_Success = 0x1,
   RequestDeviceStatus_Success = 0x1,
   SType_ShaderSourceWGSL = 0x2,
