@@ -1,11 +1,12 @@
 --- The GPU backend draws what the CPU backend draws, to within one level per
 --- channel: it sums coverage in fixed point and blends in 32-bit floats, where
 --- the CPU uses doubles. Each case draws one scene on both backends and
---- compares the bytes. Without a usable GPU, e.g. in CI, the cases are pending.
+--- compares the bytes. Without a usable GPU the cases are pending; CI runs them
+--- on a software Vulkan driver.
 
 local Test = require 'canvas.vendor.test'
 local canvas = require 'canvas'
-local describe, it = Test.describe, Test.it
+local describe, it, pending = Test.describe, Test.it, Test.pending
 local assert = Test.assert
 local color = canvas.color
 
@@ -50,8 +51,6 @@ end
 
 describe('the GPU backend', function()
   if not available then
-    -- A case with no function is pending.
-    local pending = it --[[@as fun(name: string)]]
     pending('needs a GPU: ' .. tostring(why))
     return
   end

@@ -34,10 +34,14 @@ jobs:
       # spec/png_spec.lua compresses its decoder fixtures with the system zlib
       # through the FFI. The runner image ships it today; installing it here
       # keeps the suite from depending on that.
-      - name: Install zlib
+      #
+      # The runner has no GPU, so spec/gpu_spec.lua runs on Mesa's lavapipe, a
+      # Vulkan driver that runs on the CPU. wgpu-native picks it because it is
+      # the only adapter.
+      - name: Install zlib and a software Vulkan driver
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends zlib1g
+          sudo apt-get install -y --no-install-recommends zlib1g libvulkan1 mesa-vulkan-drivers
 
       - name: Install mise
         run: |
@@ -49,6 +53,25 @@ jobs:
       - name: Install mise dependencies
         run: |
           mise install
+
+      # Every Neovim version finds the library here, because each one shares
+      # the same stdpath('data').
+      - name: Install wgpu-native
+        run: |
+          nvim --clean -l /dev/stdin <<'EOF'
+          vim.opt.rtp:prepend '.'
+          print(assert(require('canvas.wgpu').download()))
+          EOF
+
+      # Without a GPU backend, spec/gpu_spec.lua reports its cases as pending
+      # and passes, so a driver that fails to load would leave CI green with
+      # the GPU untested. This step fails instead, with wgpu's reason.
+      - name: Check the GPU backend starts
+        run: |
+          nvim --clean -l /dev/stdin <<'EOF'
+          vim.opt.rtp:prepend '.'
+          assert(require('canvas').backend._use 'gpu')
+          EOF
 
       - name: Check Lua formatting
         run: mise run fmt:check

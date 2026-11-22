@@ -257,7 +257,9 @@ the spec runs, `--isolate case` included, whatever `CANVAS_BACKEND` says.
   within one level per channel. Its last case breaks the GPU with
   `canvas.backend._break` to check the fallback, which ends the GPU for the
   rest of the process. Without the wgpu-native library its cases are
-  pending, as in CI.
+  pending. CI has no GPU, so it installs the library and Mesa's lavapipe, a
+  Vulkan driver that runs on the CPU, and fails before the suite runs when
+  the GPU backend does not start.
 
 - `spec/png_spec.lua` builds its decoder fixtures at test time: the spec
   filters rows from pixel formulas, and the system zlib, loaded through the FFI
