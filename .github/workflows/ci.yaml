@@ -18,7 +18,7 @@ env:
 jobs:
   ci:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
 
@@ -35,13 +35,13 @@ jobs:
       # through the FFI. The runner image ships it today; installing it here
       # keeps the suite from depending on that.
       #
-      # The runner has no GPU, so spec/gpu_spec.lua runs on Mesa's lavapipe, a
-      # Vulkan driver that runs on the CPU. wgpu-native picks it because it is
-      # the only adapter.
-      - name: Install zlib and a software Vulkan driver
+      # Everything else — tools, formatting, lint, and tests — is driven by
+      # mise.toml, so this file only provisions the machine and runs
+      # `mise run ci`.
+      - name: Install zlib
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends zlib1g libvulkan1 mesa-vulkan-drivers
+          sudo apt-get install -y --no-install-recommends zlib1g
 
       - name: Install mise
         run: |
@@ -54,30 +54,7 @@ jobs:
         run: |
           mise install
 
-      # Every Neovim version finds the library here, because each one shares
-      # the same stdpath('data').
-      - name: Install wgpu-native
-        run: |
-          nvim --clean -l /dev/stdin <<'EOF'
-          vim.opt.rtp:prepend '.'
-          print(assert(require('canvas.wgpu').download()))
-          EOF
-
-      # Without a GPU backend, spec/gpu_spec.lua reports its cases as pending
-      # and passes, so a driver that fails to load would leave CI green with
-      # the GPU untested. This step fails instead, with wgpu's reason.
-      - name: Check the GPU backend starts
-        run: |
-          nvim --clean -l /dev/stdin <<'EOF'
-          vim.opt.rtp:prepend '.'
-          assert(require('canvas').backend._use 'gpu')
-          EOF
-
-      - name: Check Lua formatting
-        run: mise run fmt:check
-
-      - name: Check for type-errors
-        run: mise run lint
-
-      - name: Run tests on every supported Neovim
-        run: mise run test:all
+      # `mise run ci` runs, in order: format check, lint, and the full
+      # test matrix.
+      - name: Run CI
+        run: mise run ci

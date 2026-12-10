@@ -1,36 +1,34 @@
---- The CPU backend: surfaces in FFI byte arrays, covered by its scanline
---- rasterizer, `canvas.backend.cpu.raster`, and blended in Lua. It is the reference backend: its output is exact, and
---- the specs check it to the byte.
----
---- A backend owns where pixels live and how drawing reaches them; the image
---- module owns the public API and checks every argument before a backend sees
---- it. The operations a backend provides are `surface`, `draw`, `read`,
---- `write`, `edit`, and `flush`. Each works on a target, i.e. a rectangle of
---- one surface: an image or a view of one (its `_surface`, `_x`, `_y`, `w`,
---- and `h`), or a mask. `draw` takes a command (see `canvas.command`); this
---- backend draws every command the same way: as closed polylines, from
---- `command.outline`, covered by its scanline rasterizer.
----
---- Pixels live in an FFI `uint8_t` array rather than a Lua table, because a
---- table stores each channel as an 8-byte double: a 720p table buffer costs
---- 32MB where the bytes cost 3.7MB, and the PNG encoder can hand rows of bytes
---- straight to DEFLATE instead of converting every channel to a string.
-
 local command = require 'canvas.command'
 local ffi = require 'ffi'
-local raster = require 'canvas.backend.cpu.raster'
+local raster = require 'canvas.raster'
 
-local M = { name = 'cpu' }
+local M = {}
+
+--- @class canvas.Ptr
+--- @field [integer] integer
+--- @operator add(integer): canvas.Ptr
+
+--- @class canvas.Cells
+--- @field [integer] number
+--- @operator add(integer): canvas.Cells
+
+--- @class canvas.Surface
+--- @field w integer
+--- @field h integer
+--- @field format 'rgba8'|'a8' Four straight-alpha bytes per pixel, or one coverage byte.
+--- @field data canvas.Ptr
+--- @field stride integer Bytes from one row to the next.
+
+--- @class canvas.Target
+--- @field _surface canvas.Surface
+--- @field _x integer
+--- @field _y integer
+--- @field w integer
+--- @field h integer
 
 --------------------------------------------------------------------------------
 -- Surfaces
 --------------------------------------------------------------------------------
-
---- Pixel storage: four straight-alpha bytes per pixel for an image, one
---- coverage byte for a mask, row after row.
---- @class canvas.cpu.Surface: canvas.Surface
---- @field data canvas.Ptr
---- @field stride integer Bytes from one row to the next.
 
 local BYTES = { rgba8 = 4, a8 = 1 }
 
@@ -38,7 +36,7 @@ local BYTES = { rgba8 = 4, a8 = 1 }
 --- @param w integer
 --- @param h integer
 --- @param format 'rgba8'|'a8'
---- @return canvas.cpu.Surface
+--- @return canvas.Surface
 function M.surface(w, h, format)
   local stride = w * BYTES[format]
   return {
@@ -56,7 +54,7 @@ end
 --- @return canvas.Ptr
 --- @return integer stride
 local function base(t)
-  local s = t._surface --[[@as canvas.cpu.Surface]]
+  local s = t._surface --[[@as canvas.Surface]]
   return s.data + t._y * s.stride + t._x * BYTES[s.format], s.stride
 end
 
@@ -93,10 +91,6 @@ function M.edit(t, fn)
   local p, stride = base(t)
   fn(p, t.w, t.h, stride)
 end
-
---- Drawing on the CPU is done when its call returns, so there is nothing to
---- submit.
-function M.flush() end
 
 --------------------------------------------------------------------------------
 -- Blending
@@ -238,6 +232,52 @@ local function bilinear(data, stride, w, h, fx, fy)
     a
 end
 
+--- Average the source pixels a destination pixel covers when minifying:
+--- the box of side `2 * rx` by `2 * ry` source-pixel units around the
+--- corner-coordinate center (`fx`, `fy`), clamped to the source. Each
+--- source pixel weighs by its overlap area times its alpha, as in
+--- `bilinear`, so a transparent neighbor lowers coverage without darkening
+--- the color. A box lying wholly outside the source samples the clamped
+--- nearest pixel, as the nearest filter does at an antialiased edge.
+--- @param data canvas.Ptr The source's top-left pixel.
+--- @param stride integer
+--- @param w integer
+--- @param h integer
+--- @param fx number
+--- @param fy number
+--- @param rx number Half the box width in source pixels.
+--- @param ry number Half the box height in source pixels.
+--- @return number r
+--- @return number g
+--- @return number b
+--- @return number a
+local function area_sample(data, stride, w, h, fx, fy, rx, ry)
+  local x0, x1 = math.max(0, fx - rx), math.min(w, fx + rx)
+  local y0, y1 = math.max(0, fy - ry), math.min(h, fy + ry)
+  if x1 <= x0 or y1 <= y0 then
+    local ix = math.min(math.max(math.floor(fx), 0), w - 1)
+    local iy = math.min(math.max(math.floor(fy), 0), h - 1)
+    local q = data + iy * stride + ix * 4
+    return q[0], q[1], q[2], q[3]
+  end
+  local asum, rsum, gsum, bsum = 0.0, 0.0, 0.0, 0.0
+  for j = math.floor(y0), math.ceil(y1) - 1 do
+    local wy = math.min(y1, j + 1) - math.max(y0, j)
+    local rowp = data + j * stride
+    for i = math.floor(x0), math.ceil(x1) - 1 do
+      local wx = math.min(x1, i + 1) - math.max(x0, i)
+      local q = rowp + i * 4
+      local wa = wx * wy * q[3]
+      asum = asum + wa
+      rsum = rsum + q[0] * wa
+      gsum = gsum + q[1] * wa
+      bsum = bsum + q[2] * wa
+    end
+  end
+  if asum <= 0 then return 0, 0, 0, 0 end
+  return rsum / asum, gsum / asum, bsum / asum, asum / ((x1 - x0) * (y1 - y0))
+end
+
 --- The color a painter gives pixel `x, y` of the target. An `image` painter
 --- reads its source through `data` and `stride`, resolved once per fill.
 --- @param painter canvas.Painter
@@ -269,6 +309,9 @@ local function color_at(painter, data, stride, x, y)
   local row = stride or 0
   local fx = (lx - image.x0) * image.step_x
   local fy = (ly - image.y0) * image.step_y
+  if image.filter == 'area' and (image.step_x > 1 or image.step_y > 1) then
+    return area_sample(pixels, row, src.w, src.h, fx, fy, image.step_x / 2, image.step_y / 2)
+  end
   if not image.nearest then return bilinear(pixels, row, src.w, src.h, fx - 0.5, fy - 0.5) end
   -- An antialiased edge pixel's center can fall just outside the source.
   local at = math.floor(math.min(math.max(fy, 0), src.h - 1)) * row
@@ -279,7 +322,7 @@ end
 
 --- Overwrite every pixel of the target with a painter's colors.
 --- @param t canvas.Target
---- @param painter canvas.ColorPaint|canvas.GradientPaint
+--- @param painter canvas.Painter
 local function paint_all(t, painter)
   local data, stride = base(t)
   -- Doing this here rather than filling a rectangle path is 1.3-3x faster,
@@ -298,11 +341,15 @@ local function paint_all(t, painter)
     end
     return
   end
+  local src, src_stride
+  if painter.kind == 'image' or painter.kind == 'pattern' then
+    src, src_stride = base((painter --[[@as canvas.ImagePaint]]).src)
+  end
   for y = 0, t.h - 1 do
     local p = data + y * stride
     for x = 0, t.w - 1 do
       -- Full-coverage replace is a plain store, rounded to bytes.
-      composite(p + x * 4, 1, 'replace', color_at(painter, nil, nil, x, y))
+      composite(p + x * 4, 1, 'replace', color_at(painter, src, src_stride, x, y))
     end
   end
 end
@@ -468,7 +515,7 @@ end
 local function fill(t, polylines, rule, painter, mode, opacity, clip)
   local data, stride = base(t)
   local src, src_stride
-  if painter.kind == 'image' then
+  if painter.kind == 'image' or painter.kind == 'pattern' then
     src, src_stride = base((painter --[[@as canvas.ImagePaint]]).src)
   end
   local runs = raster.scan(polylines, t.w, t.h, rule)

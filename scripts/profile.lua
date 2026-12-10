@@ -166,12 +166,8 @@ local profile = require 'jit.p'
 attach(on_trace, 'trace')
 profile.start(mode)
 local t0 = vim.uv.hrtime()
--- Each frame waits for its GPU work, as the benchmark's do; on the CPU this
--- is a no-op, and a ref's library from before `flush` existed skips it.
-local flush = require('canvas').flush or function() end
 for f = 1, frames do
   run.frame(f)
-  flush()
 end
 local ms = (vim.uv.hrtime() - t0) / 1e6 / frames
 say(('%s from %s, %d frames, %.2f ms/frame\n'):format(name, ref or 'the working tree', frames, ms))

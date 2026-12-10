@@ -58,6 +58,7 @@ function M.load(root)
   package.path = ('%s/lua/?.lua;%s/lua/?/init.lua;%s'):format(root, root, package.path)
   local canvas = require 'canvas'
   local color = canvas.color
+  local font = canvas.font.default()
 
   -- The glow fades from the center to the rim as (1 - d)^2, sampled into stops
   -- that the gradient interpolates between.
@@ -94,7 +95,13 @@ function M.load(root)
       c:stroke_path(path, color.rgb(r, g, b, 60), { width = 32, join = 'round', mode = 'add' })
       c:stroke_path(path, color.rgb(r, g, b, 255), { width = 1.4, join = 'round', mode = 'add' })
     end
-    c:text('Frame ' .. i, W / 2, H - 70, color.rgb(205, 245, 220), { scale = 6, align = 'center' })
+    c:text(
+      'Frame ' .. i,
+      W / 2,
+      H - 70,
+      color.rgb(205, 245, 220),
+      { font = font, size = 48, align = 'center' }
+    )
   end
 
   --- @type canvas.scripts.Workload[]
@@ -157,7 +164,7 @@ function M.load(root)
     },
     {
       name = 'text',
-      about = 'lines of bitmap text at several scales',
+      about = 'lines of outline text at several sizes',
       setup = function()
         local c = canvas.image(W, H)
         return {
@@ -168,9 +175,10 @@ function M.load(root)
             for line = 1, 12 do
               local scale = 1 + (line + i) % 4
               c:text(('line %d of frame %d'):format(line, i), 4, y, color.rgb(230, 230, 230), {
-                scale = scale,
+                font = font,
+                size = 8 * scale,
               })
-              y = y + 10 * scale
+              y = y + 12 * scale
             end
           end,
         }

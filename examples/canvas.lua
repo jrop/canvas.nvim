@@ -1,5 +1,5 @@
 --[[
-Canvas - a glowing Neovim mark with bitmap text
+Canvas - a glowing Neovim mark with outline text
 
 Open this file and run :luafile % in Neovim 0.10 or newer, on a terminal with
 Kitty graphics support (kitty, Ghostty, or WezTerm). The example adds this
@@ -12,8 +12,8 @@ on its own, and the pointer nudges the yaw and pitch. Each group of connected
 edges is stroked as one path, twice, in additive mode: a wide translucent halo
 and a bright core. Light accumulates where groups cross instead of overwriting,
 but a vertex inside a group is lit only once. The "Neovim" caption is
-drawn with the built-in bitmap font. Canvas itself has no image backend; img.nvim
-supplies this demo's placement step.
+drawn with the font `canvas.font.default()` finds through the `vim.g.*`
+preference chain.
 --]]
 
 -- `:luafile` normally names the chunk `@/abs/path`, but a runner that executes
@@ -36,6 +36,12 @@ local color = canvas.color
 -- explanation, so ask first; the probe blocks for up to a second.
 if not Img.available() then
   vim.notify('examples/canvas.lua needs a terminal with Kitty graphics', vim.log.levels.WARN)
+  return
+end
+
+local font_ok, FONT = pcall(canvas.font.default)
+if not font_ok then
+  vim.notify(tostring(FONT), vim.log.levels.ERROR)
   return
 end
 
@@ -184,8 +190,9 @@ local function draw(c, state)
   -- reads as light on the user's own theme rather than on a black card.
   c:fill(color.TRANSPARENT)
 
-  local scale = math.max(1, math.floor(c.w * 0.8 / (#TEXT * 8)))
-  local _, text_h = canvas.font.default:measure(TEXT, { scale = scale })
+  local w100, h100 = FONT:measure(TEXT, { size = 100 })
+  local font_size = math.max(4, math.min(c.w * 0.8 / w100, c.h * 0.18 / h100) * 100)
+  local _, text_h = FONT:measure(TEXT, { size = font_size })
   local margin = math.max(2, math.floor(c.h * 0.03))
   local text_y = c.h - text_h - margin
   local center = (margin + text_y - margin * 2) / 2
@@ -238,7 +245,13 @@ local function draw(c, state)
   end
   draw_light(c, project, { pulse }, false, color.rgb(210, 255, 220), 1.1)
 
-  c:text(TEXT, c.w / 2, text_y, color.rgb(205, 245, 220), { scale = scale, align = 'center' })
+  c:text(
+    TEXT,
+    c.w / 2,
+    text_y,
+    color.rgb(205, 245, 220),
+    { font = FONT, size = font_size, align = 'center' }
+  )
 end
 
 -- Close a previous run before opening another tab. The timer, the mouse option,

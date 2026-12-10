@@ -11,9 +11,6 @@
 ---                 `maxmcode=4096`; repeatable
 ---   --list        list the workloads and exit
 ---
---- The sample processes inherit `CANVAS_BACKEND`, so `CANVAS_BACKEND=cpu` and
---- `CANVAS_BACKEND=gpu` compare the two backends on the same workloads. Each
---- timed frame ends with `canvas.flush()`, which waits for the GPU's work.
 ---
 --- Each sample runs in a fresh Neovim process, because LuaJIT decides how to
 --- compile the hot loops once per process, from whichever case it meets first.
@@ -112,17 +109,12 @@ local function child(root, name)
 
   local run = workload.setup()
   local budget = seconds * 1e9
-  -- A GPU only starts drawing when a call submits it, so each frame waits for
-  -- its work, as a caller reading the frame would. On the CPU it is a no-op,
-  -- and a ref's library from before `flush` existed skips it.
-  local flush = require('canvas').flush or function() end
   -- Warm up, so the timed frames measure compiled code rather than the
   -- compiler: 30 frames, or the budget, whichever ends first. Frames numbered
   -- past 1000 keep the warm-up's frames out of the timed set's pattern.
   local t0 = vim.uv.hrtime()
   for i = 1, 30 do
     run.frame(1000 + i)
-    flush()
     if vim.uv.hrtime() - t0 > budget then break end
   end
   local frames = 0
@@ -130,7 +122,6 @@ local function child(root, name)
   repeat
     frames = frames + 1
     run.frame(frames)
-    flush()
   until frames >= 10 and vim.uv.hrtime() - t0 > budget
   local ms = (vim.uv.hrtime() - t0) / 1e6 / frames
   io.stdout:write(vim.json.encode { ms = ms, digest = digest(workload, 5) }, '\n')

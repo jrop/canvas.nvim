@@ -1,7 +1,6 @@
 --- Stroking: line width, caps, joins, and the miter limit.
 
 local Test = require 'canvas.vendor.test'
-require 'spec.support.cpu'
 local canvas = require 'canvas'
 local pixel = require 'spec.support.pixel'
 local describe, it = Test.describe, Test.it
@@ -166,6 +165,31 @@ describe('stroke_path', function()
   it('draws a square dot for a zero-length line with square caps', function()
     local dot = canvas.path():move_to(6, 6):line_to(6, 6)
     near(area(stroked(dot, { width = 4, cap = 'square' })), 16, 1e-9, 'dot')
+  end)
+
+  it('dashes an open line and honors the dash offset', function()
+    local line = canvas.path():move_to(0, 6):line_to(24, 6)
+    local img = stroked(line, { width = 2, dash = { 4, 4 } })
+    assert.ok(alpha(img, 2, 5) > 0, 'first dash on')
+    assert.equal(alpha(img, 6, 5), 0)
+    assert.ok(alpha(img, 10, 5) > 0, 'second dash on')
+    local shifted = stroked(line, { width = 2, dash = { 4, 4 }, dash_offset = 4 })
+    assert.equal(alpha(shifted, 2, 5), 0)
+    assert.ok(alpha(shifted, 6, 5) > 0, 'shifted dash on')
+  end)
+
+  it('dashes around a closed path starting at its first point', function()
+    local square = canvas.path():rect(4, 4, 16, 16)
+    local img = stroked(square, { width = 2, dash = { 4, 4 } })
+    assert.ok(alpha(img, 6, 3) > 0, 'top edge starts with a dash')
+    assert.equal(alpha(img, 10, 3), 0)
+  end)
+
+  it('rejects a dash pattern that is not positive lengths', function()
+    assert.raises(
+      function() stroked(canvas.path():move_to(0, 6):line_to(8, 6), { dash = { 4, 0 } }) end,
+      'dash pattern'
+    )
   end)
 
   it('stays smooth when a transform scales a small stroke up', function()

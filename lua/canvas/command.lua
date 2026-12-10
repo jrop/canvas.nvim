@@ -1,18 +1,3 @@
---- Drawing commands: what the image API hands a backend, and the shared way to
---- turn one into shapes.
----
---- A command says what to draw, e.g. "this text at this place in this paint",
---- and leaves how to a backend. The image module builds one per drawing call,
---- after checking its arguments, and stops there: deciding which pixels a
---- command covers is the backend's job, because backends do it differently.
---- The CPU backend turns every command into closed polylines and scans them.
---- A GPU backend can instead draw text from its glyph bitmaps, or render a
---- whole frame's commands together, which polylines handed over one call at a
---- time would rule out.
----
---- `outline` is the shared toolbox for the polyline route: a backend may call
---- it for any command, and must for the ones it has no faster way to draw.
-
 local Path = require 'canvas.path'
 
 local M = {}
@@ -66,7 +51,7 @@ local M = {}
 --- @field h number
 
 --- @class canvas.PaintCommand: canvas.Command
---- @field paint canvas.ColorPaint|canvas.GradientPaint
+--- @field paint canvas.Painter
 
 --- @class canvas.MaskCommand: canvas.Command
 --- @field path canvas.Path In its own coordinates.
@@ -93,9 +78,7 @@ function M.outline(cmd)
     lines = Path.stroke_polylines(stroke.path, stroke.stroke)
   elseif kind == 'text' then
     local text = cmd --[[@as canvas.TextCommand]]
-    -- Loaded here, not at the top: the font module's options include the
-    -- clip mask's, and masks live on the backend, which loads this module.
-    lines = require('canvas.font').rectangles(text.font, text.str, text.x, text.y, text.layout)
+    lines = require('canvas.font').outlines(text.font, text.str, text.x, text.y, text.layout)
   else
     local r = cmd --[[@as canvas.ImageCommand]]
     local x, y, w, h = r.x, r.y, r.w, r.h

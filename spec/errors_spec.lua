@@ -4,7 +4,6 @@
 --- Misuse raises an error that names the problem, instead of drawing a default.
 
 local Test = require 'canvas.vendor.test'
-require 'spec.support.cpu'
 local canvas = require 'canvas'
 local pixel = require 'spec.support.pixel'
 local describe, it = Test.describe, Test.it
@@ -77,7 +76,7 @@ describe('paint checking', function()
     local img = canvas.image(2, 2)
     assert.raises(function()
       img:fill_path(square, function() end)
-    end, 'or a gradient; got function')
+    end, 'or a pattern; got function')
   end)
 end)
 
@@ -119,6 +118,22 @@ describe('argument checking', function()
     raises_here(
       function() img:fill_path(square, color.WHITE, { clip = {} }) end,
       'image:fill_path: clip must be a mask'
+    )
+  end)
+
+  it('rejects size and scale together, naming each text call', function()
+    local font = require 'spec.support.font'
+    local both = { size = 16, scale = 2 }
+    local both_with_font = { size = 16, scale = 2, font = font }
+    raises_here(function() font:measure('ab', both) end, 'font:measure: size and scale')
+    raises_here(function() font:layout('ab', both) end, 'font:layout: size and scale')
+    raises_here(function() font:wrap('ab', 10, both) end, 'font:wrap: size and scale')
+    raises_here(function() font:metrics(both) end, 'font:metrics: size and scale')
+    raises_here(function() font:advance(97, both) end, 'font:advance: size and scale')
+    raises_here(function() font:path('ab', 0, 0, both) end, 'font:path: size and scale')
+    raises_here(
+      function() img:text('ab', 0, 0, color.WHITE, both_with_font) end,
+      'image:text: size and scale'
     )
   end)
 

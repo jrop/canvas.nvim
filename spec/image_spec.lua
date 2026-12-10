@@ -1,7 +1,6 @@
 --- Image buffer: construction, pixel access, fills, views, and raw bytes.
 
 local Test = require 'canvas.vendor.test'
-require 'spec.support.cpu'
 local canvas = require 'canvas'
 local pixel = require 'spec.support.pixel'
 local describe, it = Test.describe, Test.it
@@ -15,11 +14,6 @@ local color = canvas.color
 local function px(img, x, y) return { pixel.get(img, x, y) } end
 
 describe('image', function()
-  it(
-    'is drawn on the CPU, which the exact specs check to the byte',
-    function() assert.equal((canvas.backend()), 'cpu') end
-  )
-
   it('starts transparent unless given a fill color', function()
     assert.deep_equal(px(canvas.image(2, 2), 1, 1), { 0, 0, 0, 0 })
     assert.deep_equal(px(canvas.image(2, 2, color.rgb(10, 20, 30)), 1, 1), { 10, 20, 30, 255 })
@@ -158,5 +152,14 @@ describe('image views', function()
     pixel.set(img, 1, 0, color.WHITE)
     assert.deep_equal({ copy.w, copy.h }, { 1, 2 })
     assert.deep_equal(px(copy, 0, 0), { 1, 2, 3, 255 })
+  end)
+
+  it('decodes PNG by sniffing, and refuses other formats', function()
+    local png = canvas.png.encode(canvas.image(2, 1, color.rgb(255, 0, 0)))
+    assert.deep_equal(px(canvas.image.decode(png), 0, 0), { 255, 0, 0, 255 })
+    assert.raises(
+      function() return canvas.image.decode(require 'spec.support.red_jpeg') end,
+      'JPEG'
+    )
   end)
 end)

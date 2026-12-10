@@ -7,14 +7,12 @@
 --- coverage, the way tiny-skia's `Mask` works.
 
 local Path = require 'canvas.path'
-local backend = require 'canvas.backend'
+local Render = require 'canvas.render'
 local options = require 'canvas.options'
 local transform = require 'canvas.transform'
 
 local M = {}
 
---- A mask is a target on the backend: a surface of one coverage byte per
---- pixel, so it lives wherever the images it clips live.
 --- @class canvas.Mask: canvas.Target
 --- @field w integer
 --- @field h integer
@@ -31,10 +29,7 @@ function M.is(v) return getmetatable(v) == Mask end
 --- @return canvas.Mask
 function M.new(w, h)
   options.size('canvas.mask', w, h)
-  return setmetatable(
-    { w = w, h = h, _surface = backend.surface(w, h, 'a8'), _x = 0, _y = 0 },
-    Mask
-  )
+  return setmetatable({ w = w, h = h, _surface = Render.surface(w, h, 'a8'), _x = 0, _y = 0 }, Mask)
 end
 
 local FILL_OPTIONS = {
@@ -62,7 +57,7 @@ function Mask:fill_path(path, opts)
     transform = opts.transform,
     rule = opts.rule --[[@as canvas.FillRule]],
   }
-  backend.draw(cmd)
+  Render.draw(cmd)
   return self
 end
 

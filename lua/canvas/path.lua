@@ -5,18 +5,35 @@
 --- another Bézier curve through its control points, can scale a path up
 --- without the segments becoming visible.
 
+local ffi = require 'ffi'
 local options = require 'canvas.options'
 
 local M = {}
 
+-- Opcodes in `_ops`, a flat FFI double array: each command is a code
+-- followed by its coordinates (move 2, line 2, quad 4, cubic 6, close 0).
+-- One array per path (no table per command).
+local OP_MOVE, OP_LINE, OP_QUAD, OP_CUBIC, OP_CLOSE = 0, 1, 2, 3, 4
+local OP_ARITY = { [OP_MOVE] = 2, [OP_LINE] = 2, [OP_QUAD] = 4, [OP_CUBIC] = 6, [OP_CLOSE] = 0 }
+
 --- @class canvas.Path
---- @field _ops table[] Commands: { 'M', x, y }, { 'L', x, y }, { 'Q', cx, cy, x, y }, { 'C', c1x, c1y, c2x, c2y, x, y }, or { 'Z' }.
---- @field _start? [number, number] The last subpath's first point, where drawing resumes after `close`.
+--- @field _ops canvas.Cells Flat commands: opcode, then its coordinates.
+--- @field _n integer Numbers in `_ops` in use.
+--- @field _cap integer Numbers `_ops` has room for.
+--- @field _last? integer Opcode of the last command.
+--- @field _sx? number X of the last subpath's first point, where drawing resumes after `close`.
+--- @field _sy? number Y of the last subpath's first point.
 local Path = {}
 Path.__index = Path
 
 --- @return canvas.Path
-function M.new() return setmetatable({ _ops = {} }, Path) end
+function M.new()
+  return setmetatable({
+    _ops = ffi.new('double[?]', 16) --[[@as canvas.Cells]],
+    _n = 0,
+    _cap = 16,
+  }, Path)
+end
 
 --- @param v any
 --- @return boolean
@@ -40,20 +57,34 @@ M.RULE_OPTION = options.enum({ 'nonzero', 'evenodd' }, 'nonzero')
 -- below check theirs once and then call these too.
 
 --- @param path canvas.Path
---- @param op table
-local function push(path, op) path._ops[#path._ops + 1] = op end
+--- @param code integer
+--- @param ... number
+local function push(path, code, ...)
+  local need = path._n + 1 + select('#', ...)
+  if need > path._cap then
+    local cap = math.max(need, path._cap * 2)
+    local bigger = ffi.new('double[?]', cap) --[[@as canvas.Cells]]
+    ffi.copy(bigger, path._ops, path._n * 8)
+    path._ops, path._cap = bigger, cap
+  end
+  local ops = path._ops
+  ops[path._n] = code
+  path._n = path._n + 1
+  for i = 1, select('#', ...) do
+    ops[path._n] = select(i, ...)
+    path._n = path._n + 1
+  end
+  path._last = code
+end
 
 --- Whether a subpath is in progress, i.e. the last command is not a close.
 --- @return boolean
-function Path:_is_open()
-  local op = self._ops[#self._ops]
-  return op ~= nil and op[1] ~= 'Z'
-end
+function Path:_is_open() return self._last ~= nil and self._last ~= OP_CLOSE end
 
 --- @return canvas.Path self
 function Path:_move(x, y)
-  push(self, { 'M', x, y })
-  self._start = { x, y }
+  push(self, OP_MOVE, x, y)
+  self._sx, self._sy = x, y
   return self
 end
 
@@ -64,8 +95,8 @@ end
 --- @return boolean started Whether a fresh subpath had to begin at `(x, y)`.
 function Path:_resume(x, y)
   if self:_is_open() then return false end
-  if self._start then
-    self:_move(self._start[1], self._start[2])
+  if self._sx then
+    self:_move(self._sx, self._sy --[[@as number]])
     return false
   end
   self:_move(x, y)
@@ -75,27 +106,27 @@ end
 --- @return canvas.Path self
 function Path:_line(x, y)
   if self:_resume(x, y) then return self end
-  push(self, { 'L', x, y })
+  push(self, OP_LINE, x, y)
   return self
 end
 
 --- @return canvas.Path self
 function Path:_quad(cx, cy, x, y)
   self:_resume(cx, cy)
-  push(self, { 'Q', cx, cy, x, y })
+  push(self, OP_QUAD, cx, cy, x, y)
   return self
 end
 
 --- @return canvas.Path self
 function Path:_cubic(c1x, c1y, c2x, c2y, x, y)
   self:_resume(c1x, c1y)
-  push(self, { 'C', c1x, c1y, c2x, c2y, x, y })
+  push(self, OP_CUBIC, c1x, c1y, c2x, c2y, x, y)
   return self
 end
 
 --- @return canvas.Path self
 function Path:_close()
-  if self:_is_open() then push(self, { 'Z' }) end
+  if self:_is_open() then push(self, OP_CLOSE) end
   return self
 end
 
@@ -297,14 +328,30 @@ end
 --- @return canvas.Path
 function Path:transformed(t)
   local out = M.new()
-  for i, op in ipairs(self._ops) do
-    local copy = { op[1] }
-    for k = 2, #op, 2 do
-      copy[k], copy[k + 1] = t:apply(op[k], op[k + 1])
-    end
-    out._ops[i] = copy
+  if self._n > out._cap then
+    out._ops = ffi.new('double[?]', self._n) --[[@as canvas.Cells]]
+    out._cap = self._n
   end
-  if self._start then out._start = { t:apply(self._start[1], self._start[2]) } end
+  local ops, into = self._ops, out._ops
+  local i = 0
+  while i < self._n do
+    local code = ops[i]
+    local arity = OP_ARITY[code] --[[@as integer]]
+    into[out._n] = code
+    out._n = out._n + 1
+    for k = i + 1, i + arity, 2 do
+      local x, y = t:apply(ops[k], ops[k + 1])
+      into[out._n] = x
+      out._n = out._n + 1
+      into[out._n] = y
+      out._n = out._n + 1
+    end
+    out._last = code --[[@as integer]]
+    i = i + arity + 1
+  end
+  if self._sx then
+    out._sx, out._sy = t:apply(self._sx, self._sy --[[@as number]])
+  end
   return out
 end
 
@@ -341,17 +388,19 @@ function Path:flatten(tolerance)
   -- whenever none is in progress, so `cur` is set before any other op.
   local cur --- @type canvas.Polyline
   local x, y = 0.0, 0.0
-  for _, op in ipairs(self._ops) do
-    local kind = op[1]
-    if kind == 'M' then
-      cur = { closed = false, op[2], op[3] }
+  local ops = self._ops
+  local i = 0
+  while i < self._n do
+    local kind = ops[i]
+    if kind == OP_MOVE then
+      cur = { closed = false, ops[i + 1], ops[i + 2] }
       lines[#lines + 1] = cur
-      x, y = op[2], op[3]
-    elseif kind == 'L' then
-      cur[#cur + 1], cur[#cur + 2] = op[2], op[3]
-      x, y = op[2], op[3]
-    elseif kind == 'Q' then
-      local cx, cy, ex, ey = op[2], op[3], op[4], op[5]
+      x, y = ops[i + 1], ops[i + 2]
+    elseif kind == OP_LINE then
+      cur[#cur + 1], cur[#cur + 2] = ops[i + 1], ops[i + 2]
+      x, y = ops[i + 1], ops[i + 2]
+    elseif kind == OP_QUAD then
+      local cx, cy, ex, ey = ops[i + 1], ops[i + 2], ops[i + 3], ops[i + 4]
       local m = math.sqrt((x - 2 * cx + ex) ^ 2 + (y - 2 * cy + ey) ^ 2)
       local n = math.max(1, math.ceil(math.sqrt(m / (4 * tol))))
       for i = 1, n do
@@ -361,8 +410,9 @@ function Path:flatten(tolerance)
         cur[#cur + 1] = s * s * y + 2 * s * t * cy + t * t * ey
       end
       x, y = ex, ey
-    elseif kind == 'C' then
-      local ax, ay, bx, by, ex, ey = op[2], op[3], op[4], op[5], op[6], op[7]
+    elseif kind == OP_CUBIC then
+      local ax, ay, bx, by, ex, ey =
+        ops[i + 1], ops[i + 2], ops[i + 3], ops[i + 4], ops[i + 5], ops[i + 6]
       local m = math.sqrt(
         math.max(
           (x - 2 * ax + bx) ^ 2 + (y - 2 * ay + by) ^ 2,
@@ -382,6 +432,7 @@ function Path:flatten(tolerance)
       cur.closed = true
       x, y = cur[1], cur[2]
     end
+    i = i + OP_ARITY[kind] --[[@as integer]] + 1
   end
   return lines
 end
@@ -428,6 +479,20 @@ end
 --- @field join? 'miter'|'round'|'bevel' Defaults to `'miter'`.
 --- @field miter_limit? number Longest miter, as a multiple of the width, before falling back to a bevel. Defaults to 4.
 --- @field tolerance? number How far curves and round joins may stray, in path units. Defaults to 1/32, a 32nd of a pixel at scale 1; `stroke_path` divides it by its transform's largest stretch.
+--- @field dash? number[] Dash pattern: on/off lengths in path units, repeated; an odd-length list is doubled so it repeats evenly. An empty list strokes solid. Defaults to no dashing.
+--- @field dash_offset? number Distance into the dash pattern at the path's start, in path units. Defaults to 0.
+
+--- Whether `v` is a dash pattern: a list of positive finite lengths.
+--- @param v any
+--- @return boolean
+local function is_dash(v)
+  if type(v) ~= 'table' then return false end
+  for i = 1, #v do
+    local n = v[i]
+    if type(n) ~= 'number' or n ~= n or n == math.huge or n <= 0 then return false end
+  end
+  return true
+end
 
 --- What `Path:stroke` accepts.
 --- @type canvas.OptionSpec
@@ -438,6 +503,8 @@ M.STROKE_OPTIONS = {
   -- SVG requires at least 1: a miter is never shorter than half the width.
   miter_limit = options.number { min = 1, default = 4 },
   tolerance = options.number { above = 0, default = TOLERANCE },
+  dash = options.instance(is_dash, 'a dash pattern of positive numbers'),
+  dash_offset = options.number { default = 0 },
 }
 
 --- Append a closed piece, rewound if needed so that every piece has a positive
@@ -551,6 +618,105 @@ local function distinct(line)
   return pts
 end
 
+--- Split polylines into the on-runs of a dash pattern, each an open
+--- polyline the stroking loop below strokes with the caller's caps at its
+--- ends. The pattern walks each subpath by arc length, the closing segment
+--- of a closed subpath included, starting `offset` units into the pattern.
+--- A run crossing a closed subpath's seam is split there, so its two pieces
+--- get butt-like ends at the seam vertex instead of a continuous join.
+--- @param lines canvas.Polyline[]
+--- @param dash number[] Checked: positive lengths, at least one.
+--- @param offset number
+--- @return canvas.Polyline[]
+local function dash_split(lines, dash, offset)
+  local pat = {} --- @type number[]
+  for i = 1, #dash do
+    pat[i] = dash[i]
+  end
+  if #pat % 2 == 1 then
+    for i = 1, #dash do
+      pat[#pat + 1] = dash[i]
+    end
+  end
+  local period = 0.0
+  for _, n in ipairs(pat) do
+    period = period + n
+  end
+
+  local out = {} --- @type canvas.Polyline[]
+  for _, line in ipairs(lines) do
+    local pts = distinct(line)
+    local closed = line.closed
+    local n = #pts
+    if
+      closed
+      and n >= 6
+      and math.abs(pts[1] - pts[n - 1]) < 1e-9
+      and math.abs(pts[2] - pts[n]) < 1e-9
+    then
+      pts[#pts] = nil
+      pts[#pts] = nil
+      n = #pts
+    end
+    if n < 4 then
+      out[#out + 1] = line
+    else
+      local npts = n / 2
+      local segs = closed and npts or npts - 1
+      local idx, remain, on = 1, pat[1], true
+      local skip = offset % period
+      while skip > 0 do
+        local step = math.min(skip, remain)
+        remain, skip = remain - step, skip - step
+        if remain <= 0 then
+          idx = idx % #pat + 1
+          remain, on = pat[idx], idx % 2 == 1
+        end
+      end
+      local cur --- @type canvas.Polyline?
+      local function end_run()
+        if cur and #cur >= 4 then
+          cur.closed = false
+          out[#out + 1] = cur
+        end
+        cur = nil
+      end
+      local function add_point(x, y)
+        if not cur then
+          cur = { closed = false, x, y }
+        elseif cur[#cur] ~= x or cur[#cur - 1] ~= y then
+          cur[#cur + 1], cur[#cur + 2] = x, y
+        end
+      end
+      for s = 0, segs - 1 do
+        local j = (s + 1) % npts
+        local x0, y0 = pts[s * 2 + 1], pts[s * 2 + 2]
+        local x1, y1 = pts[j * 2 + 1], pts[j * 2 + 2]
+        local len = math.sqrt((x1 - x0) ^ 2 + (y1 - y0) ^ 2)
+        if len > 0 then
+          local done = 0.0
+          while done < len do
+            local step = math.min(remain, len - done)
+            if on then
+              local t0, t1 = done / len, (done + step) / len
+              add_point(x0 + (x1 - x0) * t0, y0 + (y1 - y0) * t0)
+              add_point(x0 + (x1 - x0) * t1, y0 + (y1 - y0) * t1)
+            end
+            done, remain = done + step, remain - step
+            if remain <= 0 then
+              if on then end_run() end
+              idx = idx % #pat + 1
+              remain, on = pat[idx], idx % 2 == 1
+            end
+          end
+        end
+      end
+      end_run()
+    end
+  end
+  return out
+end
+
 --- The outline of this path's stroke, as a new path of closed pieces whose
 --- nonzero fill is the stroke.
 --- @param opts? canvas.StrokeOpts
@@ -571,7 +737,11 @@ function M.stroke_polylines(path, opts)
   local cap_kind = opts.cap
   local tol = opts.tolerance --[[@as number]]
   local out = {} --- @type canvas.Polyline[]
-  for _, line in ipairs(path:flatten(tol)) do
+  local lines = path:flatten(tol)
+  if opts.dash and #opts.dash > 0 then
+    lines = dash_split(lines, opts.dash, opts.dash_offset or 0)
+  end
+  for _, line in ipairs(lines) do
     local pts = distinct(line)
     local closed = line.closed
     if closed and #pts >= 6 then

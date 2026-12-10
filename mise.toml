@@ -9,7 +9,7 @@ emmylua_check = "github:EmmyLuaLs/emmylua-analyzer-rust"
 emmylua_ls = "github:EmmyLuaLs/emmylua-analyzer-rust"
 
 [tools]
-"aqua:neovim/neovim" = "0.12.6"
+"aqua:neovim/neovim" = "0.13.0"
 stylua = "2.6.0"
 "github:jrop/nvim-bundle" = "0.5.2"
 
@@ -44,18 +44,6 @@ VIMRUNTIME = { value = "{{ exec(command='nvim --clean --headless +\"lua io.stdou
 [tasks]
 fmt = "stylua ."
 "fmt:check" = "stylua --check ."
-"download-wgpu" = '''
-cat <<EOF | nvim --clean -l -
-vim.go.rtp = vim.fn.getcwd() .. ',' .. vim.go.rtp
-local path, why = require('canvas.wgpu').download()
-if not path then
-  io.stderr:write(why, '\n')
-  os.exit(1)
-end
-print(path)
-EOF
-'''
-
 [tasks.lint]
 run = "emmylua_check --warnings-as-errors ."
 
@@ -79,17 +67,17 @@ mise exec "$tool" -- nvim --clean -l lua/canvas/vendor/test.lua ${usage_coverage
 # The library needs no Neovim API, so the suite runs on the pinned stable
 # release; only the example needs nightly, for `vim.ui.img`.
 [tasks.test]
-run = "mise run test:version 0.12.6"
+run = "mise run test:version 0.13.0"
 
 [tasks."test:all"]
 run = '''
-for v in 0.10.4 0.11.7 0.12.6 nightly; do
+for v in 0.10.4 0.11.7 0.12.7 0.13.0 nightly; do
   mise run test:version "$v"
 done
 '''
 
 [tasks."test:coverage"]
-run = "mise run test:version --coverage 0.12.6"
+run = "mise run test:version --coverage 0.12.7"
 
 [tasks.ci]
 run = '''

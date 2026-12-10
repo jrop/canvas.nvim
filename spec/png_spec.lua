@@ -2,7 +2,6 @@
 --- checked by decoding its output.
 
 local Test = require 'canvas.vendor.test'
-require 'spec.support.cpu'
 local bit = require 'bit'
 local canvas = require 'canvas'
 local canvas_zlib = require 'canvas.zlib'
@@ -339,17 +338,17 @@ describe('zlib', function()
   -- The suite already needs the system zlib for its fixtures, so a host where
   -- canvas cannot load it is a loader bug, not a missing library.
   it('loads the system zlib on a host that has one', function()
-    assert.ok(canvas_zlib._backends.system, 'no system backend')
-    assert.equal(canvas_zlib.backend, 'system')
+    assert.ok(canvas_zlib._implementations.system, 'no system implementation')
+    assert.equal(canvas_zlib.implementation, 'system')
   end)
 
-  it('inflates with each backend what the other deflated', function()
+  it('inflates with each implementation what the other deflated', function()
     -- Any bytes do; a repeated PNG gives both literals and long matches. The
     -- local keeps the string alive under the pointer cast from it.
     local data = fixture('rgba8.png'):rep(64)
     local src = ffi.cast('const uint8_t *', data) --[[@as canvas.Ptr]]
-    local lua = canvas_zlib._backends.lua
-    local system = canvas_zlib._backends.system or error 'no system backend'
+    local lua = canvas_zlib._implementations.lua
+    local system = canvas_zlib._implementations.system or error 'no system implementation'
     for _, pair in ipairs { { lua, system, 'lua -> system' }, { system, lua, 'system -> lua' } } do
       local out, len = pair[2].inflate(pair[1].deflate(src, #data))
       assert.equal(ffi.string(out, len), data, pair[3])
@@ -357,14 +356,12 @@ describe('zlib', function()
   end)
 end)
 
--- Every PNG case runs once per zlib backend, because a host with the system
--- zlib would otherwise never exercise the Lua fallback.
-for _, backend in ipairs { 'system', 'lua' } do
-  local suffix = (' (%s zlib)'):format(backend)
-  local default = canvas_zlib.backend
+for _, implementation in ipairs { 'system', 'lua' } do
+  local suffix = (' (%s zlib)'):format(implementation)
+  local default = canvas_zlib.implementation
 
   describe('png.decode' .. suffix, function()
-    before_each(function() canvas_zlib._use(backend) end)
+    before_each(function() canvas_zlib._use(implementation) end)
     after_each(function() canvas_zlib._use(default) end)
 
     it('decodes 8-bit RGBA through every filter type and dynamic Huffman blocks', function()
@@ -451,7 +448,7 @@ for _, backend in ipairs { 'system', 'lua' } do
   end)
 
   describe('png.encode' .. suffix, function()
-    before_each(function() canvas_zlib._use(backend) end)
+    before_each(function() canvas_zlib._use(implementation) end)
     after_each(function() canvas_zlib._use(default) end)
 
     it('round-trips an opaque image with few colors as an exact palette', function()

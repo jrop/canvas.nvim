@@ -1,17 +1,10 @@
---- An RGBA image of straight-alpha bytes, as a handle onto a backend's
---- surface, and the drawing calls that write it: `fill`, `fill_path`,
---- `stroke_path`, `text`, and `draw`, plus `edit` and `from_bytes` for direct
---- access. Every call checks its arguments here, then hands the backend a
---- command that describes the work (see `canvas.command`). The backend
---- decides where the pixels live and how the work reaches them.
----
 --- An image is a rectangle of a surface. A view is another rectangle of the
 --- same surface, which is what makes a view free: drawing into it lands in
 --- its parent's pixels, clipped to its rectangle and offset to its corner.
 
 local Color = require 'canvas.color'
 local Path = require 'canvas.path'
-local backend = require 'canvas.backend'
+local Render = require 'canvas.render'
 local drawing = require 'canvas.drawing'
 local font = require 'canvas.font'
 local gradient = require 'canvas.gradient'
@@ -23,9 +16,10 @@ local M = {}
 -- Paints
 --------------------------------------------------------------------------------
 
---- What fills a shape: a color (a table or a hex string) or a gradient from
---- `canvas.gradient`. An image is drawn with `draw`.
---- @alias canvas.Paint canvas.Color | string | canvas.Gradient
+--- What fills a shape: a color (a table or a hex string), a gradient from
+--- `canvas.gradient`, or a pattern from `canvas.pattern`. An image drawn
+--- as a rectangle goes through `draw`.
+--- @alias canvas.Paint canvas.Color | string | canvas.Gradient | canvas.Pattern
 
 --- A color, in any form `Color.try_unpack` accepts, as four rounded bytes, or
 --- nil when it is not a color.
@@ -39,8 +33,6 @@ local function channels(r, g, b, a)
   return math.floor(r + 0.5), math.floor(g + 0.5), math.floor(b + 0.5), math.floor(a + 0.5)
 end
 
---- A paint resolved for one drawing call, as a backend receives it: a color,
---- a gradient, or a source image.
 --- @alias canvas.Painter canvas.ColorPaint|canvas.GradientPaint|canvas.ImagePaint
 
 --- Fixed channels, as bytes.
@@ -62,14 +54,47 @@ end
 --- step_y` source pixels per unit, which is how `draw` reuses the fill
 --- pipeline.
 --- @class canvas.ImagePaint
---- @field kind 'image'
+--- @field kind 'image'|'pattern'
 --- @field src canvas.Image
 --- @field nearest boolean Sample the nearest source pixel rather than blend four.
+--- @field filter? 'bilinear'|'nearest'|'area'
 --- @field x0 number
 --- @field y0 number
 --- @field step_x number
 --- @field step_y number
 --- @field inverse? canvas.Transform Maps an image pixel back to the shape's own coordinates.
+
+--- An image used as a paint: the shape's own coordinates are the image's
+--- pixel coordinates, so a fill samples the image as if it lay under the
+--- shape. Outside the image, sampling clamps to its edge pixels.
+--- @class canvas.Pattern
+--- @field src canvas.Image
+--- @field filter 'bilinear'|'nearest'|'area'
+local Pattern = {}
+Pattern.__index = Pattern
+
+--- @param v any
+--- @return boolean
+local function is_pattern(v) return getmetatable(v) == Pattern end
+
+--- What `canvas.pattern` accepts.
+--- @type canvas.OptionSpec
+local PATTERN_OPTIONS = {
+  filter = options.enum({ 'bilinear', 'nearest', 'area' }, 'bilinear'),
+}
+
+--- @class canvas.PatternOpts
+--- @field filter? 'bilinear'|'nearest'|'area' How source pixels are sampled. `'area'` averages the source pixels a destination pixel covers when minifying. Defaults to `'bilinear'`.
+
+--- An image as a paint, for `fill_path`, `stroke_path`, `text`, and `image:fill`.
+--- @param src canvas.Image
+--- @param opts? canvas.PatternOpts
+--- @return canvas.Pattern
+function M.pattern(src, opts)
+  if not M.is(src) then error('canvas.pattern: src must be an image', 2) end
+  local o = options.check(opts, PATTERN_OPTIONS, 'canvas.pattern') --[[@as canvas.PatternOpts]]
+  return setmetatable({ src = src, filter = o.filter }, Pattern)
+end
 
 --- Raise unless `paint` is one of the forms a drawing call accepts. Checked at
 --- the call's entry, so the error points at the caller, not at the first
@@ -78,12 +103,12 @@ end
 --- @param paint any
 local function check_paint(where, paint)
   local kind = type(paint)
-  if gradient.is(paint) or Color.try_unpack(paint) then return end
+  if is_pattern(paint) or gradient.is(paint) or Color.try_unpack(paint) then return end
   local got = kind == 'table' and 'a table without r, g, b'
     or kind == 'string' and ('%q'):format(paint)
     or kind
   error(
-    ('%s: paint must be a color table { r, g, b[, a] }, a hex string, or a gradient; got %s'):format(
+    ('%s: paint must be a color table { r, g, b[, a] }, a hex string, a gradient, or a pattern; got %s'):format(
       where,
       got
     ),
@@ -95,8 +120,22 @@ end
 --- color is normalized to bytes once here, rather than per pixel.
 --- @param paint canvas.Paint
 --- @param t? canvas.Transform
---- @return canvas.ColorPaint|canvas.GradientPaint
+--- @return canvas.Painter
 local function painter(paint, t)
+  if is_pattern(paint) then
+    local p = paint --[[@as canvas.Pattern]]
+    return {
+      kind = 'pattern',
+      src = p.src,
+      nearest = p.filter == 'nearest',
+      filter = p.filter,
+      x0 = 0,
+      y0 = 0,
+      step_x = 1,
+      step_y = 1,
+      inverse = t and t:inverse(),
+    }
+  end
   if gradient.is(paint) then
     return {
       kind = 'gradient',
@@ -137,8 +176,8 @@ function M.new(w, h, paint)
   options.size('canvas.image', w, h)
   if paint ~= nil then check_paint('canvas.image', paint) end
   local img =
-    setmetatable({ w = w, h = h, _surface = backend.surface(w, h, 'rgba8'), _x = 0, _y = 0 }, Image)
-  if paint ~= nil then backend.draw { kind = 'paint', target = img, paint = painter(paint) } end
+    setmetatable({ w = w, h = h, _surface = Render.surface(w, h, 'rgba8'), _x = 0, _y = 0 }, Image)
+  if paint ~= nil then Render.draw { kind = 'paint', target = img, paint = painter(paint) } end
   return img
 end
 
@@ -163,23 +202,37 @@ function M.from_bytes(w, h, bytes)
     )
   end
   local img = M.new(w, h)
-  backend.write(img, bytes)
+  Render.write(img, bytes)
   return img
+end
+
+--- Decode a PNG image from its encoded bytes. Other formats are not
+--- supported: there is no native decoder, so they raise by name.
+--- @param bytes string Encoded image bytes.
+--- @return canvas.Image
+function M.decode(bytes)
+  if type(bytes) ~= 'string' then
+    error('image:decode: expected a string of encoded image bytes', 2)
+  end
+  if bytes:sub(1, 8) == '\137PNG\r\n\026\n' then return require('canvas.png').decode(bytes) end
+  local what = bytes:sub(1, 2) == '\255\216' and 'JPEG'
+    or bytes:sub(1, 4) == 'RIFF' and bytes:sub(9, 12) == 'WEBP' and 'WebP'
+    or bytes:sub(1, 3) == 'GIF' and 'GIF'
+    or bytes:sub(1, 2) == 'BM' and 'BMP'
+    or 'unknown'
+  error(('image:decode: %s decoding is not supported (only PNG)'):format(what), 2)
 end
 
 --- Read and change the pixels in place: `fn(data, w, h, stride)` gets a
 --- `uint8_t` pointer to the top-left pixel's red byte, with each pixel four
 --- straight-alpha bytes and `stride` bytes from one row to the next.
 ---
---- This is the way to touch pixels one at a time. It hands over the whole
---- image in one call, rather than one call per pixel, because pixels may live
---- on a GPU, where each call is a round trip. The pointer is valid only during
---- `fn`.
+--- The pointer is valid only during `fn`.
 --- @param fn fun(data: canvas.Ptr, w: integer, h: integer, stride: integer)
 --- @return canvas.Image self
 function Image:edit(fn)
   if type(fn) ~= 'function' then error('image:edit: expected a function', 2) end
-  if self.w > 0 and self.h > 0 then backend.edit(self, fn) end
+  if self.w > 0 and self.h > 0 then Render.edit(self, fn) end
   return self
 end
 
@@ -190,7 +243,7 @@ end
 function Image:fill(paint)
   check_paint('image:fill', paint)
   if self.w > 0 and self.h > 0 then
-    backend.draw { kind = 'paint', target = self, paint = painter(paint) }
+    Render.draw { kind = 'paint', target = self, paint = painter(paint) }
   end
   return self
 end
@@ -226,7 +279,7 @@ end
 function Image:clone()
   local out = M.new(math.max(1, self.w), math.max(1, self.h))
   out.w, out.h = self.w, self.h
-  if self.w > 0 and self.h > 0 then backend.write(out, self:bytes()) end
+  if self.w > 0 and self.h > 0 then Render.write(out, self:bytes()) end
   return out
 end
 
@@ -234,7 +287,7 @@ end
 --- @return string
 function Image:bytes()
   if self.w == 0 or self.h == 0 then return '' end
-  return backend.read(self)
+  return Render.read(self)
 end
 
 --------------------------------------------------------------------------------
@@ -245,16 +298,42 @@ end
 -- every error points at the caller; the functions below the entries trust
 -- them.
 
+--- Resolve a `clip` option to a mask: a mask passes through (and must
+--- match the image's size, as before), while a path or a rect is filled
+--- into a fresh mask the image's size, in target coordinates.
 --- @param where string
 --- @param img canvas.Image
---- @param clip? canvas.Mask
-local function check_clip(where, img, clip)
-  if clip and (clip.w ~= img.w or clip.h ~= img.h) then
-    error(
-      ('%s: clip mask is %dx%d but the image is %dx%d'):format(where, clip.w, clip.h, img.w, img.h),
-      3
-    )
+--- @param clip? canvas.Mask|canvas.Path|canvas.Rect
+--- @return canvas.Mask?
+local function resolve_clip(where, img, clip)
+  if not clip then return nil end
+  local Mask = require 'canvas.mask'
+  if Mask.is(clip) then
+    if clip.w ~= img.w or clip.h ~= img.h then
+      error(
+        ('%s: clip mask is %dx%d but the image is %dx%d'):format(
+          where,
+          clip.w,
+          clip.h,
+          img.w,
+          img.h
+        ),
+        3
+      )
+    end
+    return clip --[[@as canvas.Mask]]
   end
+  if img.w == 0 or img.h == 0 then
+    return clip --[[@as canvas.Mask]]
+  end
+  local m = Mask.new(img.w, img.h)
+  if Path.is(clip) then
+    m:fill_path(clip --[[@as canvas.Path]])
+  else
+    local r = clip --[[@as canvas.Rect]]
+    m:fill_path(Path.new():rect(r.x, r.y, r.w, r.h))
+  end
+  return m
 end
 
 --- @param where string
@@ -265,14 +344,12 @@ local function check_path(where, path)
   end
 end
 
---- Hand a command to the backend: the one place the drawing calls reach
---- pixels. A command describes the work; the backend decides how to do it.
 --- @param img canvas.Image
 --- @param cmd canvas.Command
 local function draw(img, cmd)
   if img.w == 0 or img.h == 0 then return end
   cmd.target = img
-  backend.draw(cmd)
+  Render.draw(cmd)
 end
 
 --- A command of `kind` painted by `paint`, with the fields it takes from its
@@ -291,7 +368,7 @@ local function command(kind, opts, paint)
     paint = paint,
     mode = opts.mode --[[@as canvas.BlendMode]],
     opacity = opts.opacity --[[@as number]],
-    clip = opts.clip,
+    clip = opts.clip --[[@as canvas.Mask?]],
   }
 end
 
@@ -311,7 +388,7 @@ function Image:fill_path(path, paint, opts)
   check_path('image:fill_path', path)
   check_paint('image:fill_path', paint)
   local o = options.check(opts, FILL_OPTIONS, 'image:fill_path') --[[@as canvas.FillOpts]]
-  check_clip('image:fill_path', self, o.clip)
+  o.clip = resolve_clip('image:fill_path', self, o.clip)
   local cmd = command('fill', o, painter(paint, o.transform)) --[[@as canvas.FillCommand]]
   cmd.path, cmd.rule = path, o.rule --[[@as canvas.FillRule]]
   draw(self, cmd)
@@ -340,7 +417,7 @@ function Image:stroke_path(path, paint, opts)
   check_path('image:stroke_path', path)
   check_paint('image:stroke_path', paint)
   local o = options.check(opts, STROKE_OPTIONS, 'image:stroke_path') --[[@as canvas.StrokePathOpts]]
-  check_clip('image:stroke_path', self, o.clip)
+  o.clip = resolve_clip('image:stroke_path', self, o.clip)
   local t = o.transform
   o.tolerance = o.tolerance or Path.TOLERANCE / (t and t:_max_scale() or 1)
   local cmd = command('stroke', o, painter(paint, t)) --[[@as canvas.StrokeCommand]]
@@ -349,7 +426,7 @@ function Image:stroke_path(path, paint, opts)
   return self
 end
 
---- Draw text with a bitmap font, i.e. fill the font's path for it. Without
+--- Draw text in `opts.font`, i.e. fill the font's path for it. Without
 --- alignment options, `x, y` is the top-left corner of the first line.
 --- @param str string UTF-8.
 --- @param x number
@@ -364,7 +441,11 @@ function Image:text(str, x, y, paint, opts)
   options.numbers('image:text', x, y)
   check_paint('image:text', paint)
   local o = options.check(opts, font.TEXT_OPTIONS, 'image:text') --[[@as canvas.TextOpts]]
-  check_clip('image:text', self, o.clip)
+  font.check_scale('image:text', o)
+  if not o.font then
+    error('image:text: font is required; pass opts.font, e.g. canvas.font.default()', 2)
+  end
+  o.clip = resolve_clip('image:text', self, o.clip)
   local cmd = command('text', o, painter(paint, o.transform)) --[[@as canvas.TextCommand]]
   cmd.font, cmd.str, cmd.x, cmd.y, cmd.layout =
     o.font, --[[@as canvas.Font]]
@@ -381,13 +462,13 @@ end
 local DRAW_OPTIONS = options.extend(drawing, {
   w = options.number { above = 0 },
   h = options.number { above = 0 },
-  filter = options.enum({ 'bilinear', 'nearest' }, 'bilinear'),
+  filter = options.enum({ 'bilinear', 'nearest', 'area' }, 'bilinear'),
 })
 
 --- @class canvas.DrawOpts: canvas.DrawingOpts
 --- @field w? number Width of the placed rectangle; defaults to the source width.
 --- @field h? number Height of the placed rectangle; defaults to the source height.
---- @field filter? 'bilinear'|'nearest' Defaults to `'bilinear'`.
+--- @field filter? 'bilinear'|'nearest'|'area' How source pixels are sampled. `'area'` averages the source pixels a destination pixel covers when minifying. Defaults to `'bilinear'`.
 
 --- Composite `src` stretched over the rectangle `x, y, w, h`, mapped through
 --- an optional transform.
@@ -406,7 +487,7 @@ function Image:draw(src, x, y, opts)
   if not M.is(src) then error('image:draw: src must be an image', 2) end
   options.numbers('image:draw', x, y)
   local o = options.check(opts, DRAW_OPTIONS, 'image:draw') --[[@as canvas.DrawOpts]]
-  check_clip('image:draw', self, o.clip)
+  o.clip = resolve_clip('image:draw', self, o.clip)
   if src.w == 0 or src.h == 0 then return self end
   local dw, dh = o.w or src.w, o.h or src.h
   -- Drawing an image onto itself would read pixels it has already written.
@@ -419,6 +500,7 @@ function Image:draw(src, x, y, opts)
     kind = 'image',
     src = src,
     nearest = o.filter == 'nearest',
+    filter = o.filter,
     x0 = x,
     y0 = y,
     step_x = src.w / dw,

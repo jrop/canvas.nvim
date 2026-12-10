@@ -207,8 +207,6 @@ function M.decode(bytes)
 
   unfilter(raw, h, rowbytes, bpp)
 
-  -- Decoded into a buffer of its own, and copied into the image at the end,
-  -- because the image's pixels belong to the backend.
   local out = ffi.new('uint8_t[?]', w * h * 4) --[[@as canvas.Ptr]]
   -- Only palette images read it, and it costs one 1KB table to build.
   local lut, colors = palette_lut(palette, alpha)

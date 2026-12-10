@@ -11,14 +11,14 @@
     },
     "img": {
       "built_with": "0.5.2",
-      "commit": "e217a1132ca43d2a41e55914d193b62d3a77f598",
+      "commit": "ea8c5af3d96aa81a4f1bc5fa60bf0d03ca987f32",
       "entry": "img",
       "exclude": [
         "img/vendor/test.lua"
       ],
       "kind": "tag",
-      "ref": "v0.2.2",
-      "sha256": "79feb65e92f10a93bf9c73a99da112cf70854c1da785bd7fc87f4a01df195641",
+      "ref": "v0.2.3",
+      "sha256": "22410f746a6bc26d6d30e4ec90a23ab65be2beb6835182b2aa189fe9325155ea",
       "source": "https://github.com/jrop/img.nvim"
     },
     "test": {

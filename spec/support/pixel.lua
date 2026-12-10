@@ -1,7 +1,7 @@
 --- One pixel at a time, for the specs. canvas itself only hands out pixels in
---- bulk, through `img:edit` and `img:bytes`, because they may live on a GPU;
---- the specs check single pixels, so this reads and writes one through
---- `edit`, which on the CPU is direct access with no copy.
+--- bulk, through `img:edit` and `img:bytes`, because one call per pixel
+--- would dominate drawing; the specs check single pixels, so this reads and
+--- writes one through `edit`, which is direct access with no copy.
 
 local Color = require 'canvas.color'
 

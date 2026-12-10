@@ -4,7 +4,6 @@
 --- Color constructors.
 
 local Test = require 'canvas.vendor.test'
-require 'spec.support.cpu'
 local canvas = require 'canvas'
 local describe, it = Test.describe, Test.it
 local assert = Test.assert

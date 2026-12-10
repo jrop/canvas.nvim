@@ -7,9 +7,6 @@
 --- fixed-Huffman block: that needs no code-length tables, and on image rows the
 --- size win comes mostly from LZ77 matches rather than from tuned entropy codes.
 ---
---- When the host has a system zlib, the module routes every call through it
---- instead, because C is much faster at the same work; the Lua code is the
---- fallback for hosts without one. `M.backend` names the backend in use.
 
 local bit = require 'bit'
 local ffi = require 'ffi'
@@ -520,8 +517,8 @@ local function load_system()
 end
 
 --- @param z ffi.namespace*
---- @return canvas.zlib.Backend
-local function system_backend(z)
+--- @return canvas.zlib.Implementation
+local function system_implementation(z)
   --- @param p canvas.Ptr
   --- @param len integer
   --- @return integer
@@ -570,38 +567,29 @@ local function system_backend(z)
   return { crc32 = sys_crc32, inflate = sys_inflate, deflate = sys_deflate }
 end
 
---------------------------------------------------------------------------------
--- Backend selection
---------------------------------------------------------------------------------
-
---- One implementation of the operations PNG needs. Both backends produce and
---- accept standard zlib streams, so either decodes what the other encoded.
---- @class canvas.zlib.Backend
+--- @class canvas.zlib.Implementation
 --- @field crc32 fun(p: canvas.Ptr, len: integer): integer
 --- @field inflate fun(src: string, size?: integer): canvas.Ptr, integer
 --- @field deflate fun(src: canvas.Ptr, len: integer): string
 
 local system = load_system()
 
---- Every backend this host can run, keyed by name. The specs run PNG through
---- each one, because on a host with zlib the Lua path would otherwise go
---- untested.
---- @class canvas.zlib.Backends
---- @field lua canvas.zlib.Backend
---- @field system? canvas.zlib.Backend
+--- @class canvas.zlib.Implementations
+--- @field lua canvas.zlib.Implementation
+--- @field system? canvas.zlib.Implementation
 
---- @type canvas.zlib.Backends
-M._backends = {
+--- @type canvas.zlib.Implementations
+M._implementations = {
   lua = { crc32 = crc32, inflate = inflate, deflate = deflate },
-  system = system and system_backend(system),
+  system = system and system_implementation(system),
 }
 
---- Route `crc32`, `inflate`, and `deflate` through the named backend.
 --- @param name 'lua'|'system'
 function M._use(name)
-  local b = M._backends[name] or error('zlib: no ' .. tostring(name) .. ' backend on this host', 2)
+  local b = M._implementations[name]
+    or error('zlib: no ' .. tostring(name) .. ' implementation on this host', 2)
   M.crc32, M.inflate, M.deflate = b.crc32, b.inflate, b.deflate
-  M.backend = name
+  M.implementation = name
 end
 
 M._use(system and 'system' or 'lua')

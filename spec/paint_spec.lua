@@ -4,8 +4,8 @@
 --- Gradients, opacity, and clip masks.
 
 local Test = require 'canvas.vendor.test'
-require 'spec.support.cpu'
 local canvas = require 'canvas'
+local font = require 'spec.support.font'
 local pixel = require 'spec.support.pixel'
 local describe, it = Test.describe, Test.it
 local assert = Test.assert
@@ -151,9 +151,9 @@ describe('opacity', function()
   it('applies to strokes and text too', function()
     local img = canvas.image(10, 10)
     img:stroke_path(canvas.path():move_to(0, 2.5):line_to(10, 2.5), color.WHITE, { opacity = 0.5 })
-    img:text('T', 0, 4, color.WHITE, { opacity = 0.5 })
+    img:text('T', 0, 4, color.WHITE, { font = font, size = 10, opacity = 0.5 })
     assert.equal(select(4, pixel.get(img, 3, 2)), 128)
-    assert.equal(select(4, pixel.get(img, 0, 4)), 128)
+    assert.equal(select(4, pixel.get(img, 0, 7)), 128)
   end)
 
   it('must lie in 0..1', function()
@@ -207,5 +207,44 @@ describe('clip masks', function()
       end,
       'clip mask is 5x4'
     )
+  end)
+
+  it('accepts a rect or a path as clip', function()
+    local img = canvas.image(8, 4)
+    img:fill_path(
+      canvas.path():rect(0, 0, 8, 4),
+      color.WHITE,
+      { clip = { x = 2, y = 0, w = 4, h = 4 } }
+    )
+    near(area(img), 16, 1e-9, 'rect clip area')
+    local round = canvas.image(8, 4)
+    round:fill_path(canvas.path():rect(0, 0, 8, 4), color.WHITE, {
+      clip = canvas.path():circle(4, 2, 2),
+    })
+    near(area(round), math.pi * 4, 1.5, 'path clip area')
+  end)
+end)
+
+describe('pattern paint and area filter', function()
+  it('fills a shape with an image in shape coordinates, clamped at its edges', function()
+    local src = canvas.image.from_bytes(2, 1, '\255\0\0\255\0\255\0\255')
+    local img = canvas.image(4, 2)
+    img:fill_path(canvas.path():rect(0, 0, 4, 2), canvas.pattern(src, { filter = 'nearest' }))
+    assert.deep_equal(px(img, 0, 0), { 255, 0, 0, 255 })
+    assert.deep_equal(px(img, 1, 0), { 0, 255, 0, 255 })
+    assert.deep_equal(px(img, 2, 0), { 0, 255, 0, 255 })
+    assert.deep_equal(px(img, 0, 1), { 255, 0, 0, 255 })
+  end)
+
+  it('rejects a pattern whose source is not an image', function()
+    assert.raises(function() canvas.pattern({}, {}) end, 'src must be an image')
+  end)
+
+  it('averages the source box a destination pixel covers when minifying', function()
+    local src =
+      canvas.image.from_bytes(2, 2, '\255\0\0\255\0\255\0\255\0\0\255\255\255\255\255\255')
+    local img = canvas.image(1, 1)
+    img:draw(src, 0, 0, { w = 1, h = 1, filter = 'area' })
+    assert.deep_equal(px(img, 0, 0), { 128, 128, 128, 255 })
   end)
 end)

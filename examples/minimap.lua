@@ -5,9 +5,10 @@ Open this file and run :luafile % in Neovim 0.10 or newer, on a terminal with
 Kitty graphics support, such as kitty, Ghostty, or WezTerm. The example draws a
 minimap of the current window's buffer along the window's right edge:
 
-1. Each source line is drawn with canvas's built-in 8x8 font at a scale that
-   fits the whole buffer into the window's height, colored by the foreground
-   its treesitter capture gets from the colorscheme.
+1. Each source line is drawn with the font `canvas.font.default()` finds
+   (the `vim.g.*` preference chain), scaled to fit the whole buffer into
+   the window's height, colored by the foreground its treesitter capture
+   gets from the colorscheme.
 2. The lines in view show as a lighter band, which follows <C-e>, <C-d>, G, and
    the other scroll motions. The cursor's line uses the CursorLine background.
 3. Editing the buffer or changing the colorscheme redraws the map, and resizing
@@ -20,6 +21,12 @@ beneath it, but floats such as notifications stay on top of it. Closing the
 window (:q) or deleting the buffer (:bd) removes it, and so does running
 :luafile % again, which starts a fresh map in its place.
 --]]
+
+--  ____  _     _____ _   _
+-- | __ )| |   | ____| | | |
+-- |  _ \| |   |  _| | |_| |
+-- | |_) | |___| |___|  _  |
+-- |____/|_____|_____|_| |_|
 
 -- `:luafile` normally names the chunk `@/abs/path`, but a runner that executes
 -- the file as a string chunk names it `/abs/path` with no `@`. Strip the marker
@@ -43,15 +50,10 @@ end
 -- The map is this many cells wide. Wider buffers are cut off at MAP_CHARS so
 -- the glyphs do not get too thin to see; the map is a preview, not a wrap.
 local MAP_COLS = 18
-local MAP_CHARS = 72
--- Below these, a line gets less than about two pixels of height or a glyph
--- gets less than a quarter pixel of width; draw a colored bar in that case.
-local TEXT_MIN_LINE = 2
-local TEXT_MIN_SCALE = 0.22
+local MAP_CHARS = 100
 
-local FONT = canvas.font.default
-local ADVANCE = assert(FONT.glyphs[32]).advance
-local FONT_HEIGHT = FONT.height
+local FONT = canvas.font.default()
+local ADVANCE = assert(FONT:advance(32))
 
 --------------------------------------------------------------------------------
 -- Colors
@@ -205,47 +207,16 @@ end
 --- @param runs { row: integer, col: integer, text: string, color: canvas.Color }[]
 --- @param line_h number
 --- @param scale number
-local function draw_runs(content, runs, line_h, scale)
+--- @param first integer First buffer line shown in the map.
+local function draw_runs(content, runs, line_h, scale, first)
   for _, run in ipairs(runs) do
-    content:text(run.text, run.col * ADVANCE * scale, run.row * line_h, run.color, {
-      font = FONT,
-      scale = scale,
-    })
-  end
-end
-
---- A dense buffer cannot show glyphs: at one pixel per line the font becomes a
---- blur. Draw one thin bar per non-blank line instead, in its first color.
---- @param content canvas.Image
---- @param lines string[]
---- @param colored table<integer, table<integer, canvas.Color>>
---- @param line_h number
---- @param scale number
-local function draw_bars(content, lines, colored, line_h, scale)
-  local paths, order = {}, {} --- @type table<canvas.Color, canvas.Path>, canvas.Color[]
-  for row = 0, #lines - 1 do
-    local line, cells = lines[row + 1], colored[row]
-    local c
-    for col = 0, math.min(#line, MAP_CHARS) - 1 do
-      if cells[col] then
-        c = cells[col]
-        break
-      end
+    local y = (run.row - first) * line_h
+    if y + line_h > 0 and y < content.h then
+      content:text(run.text, run.col * ADVANCE * scale, y, run.color, {
+        font = FONT,
+        scale = scale,
+      })
     end
-    if c then
-      local path = paths[c]
-      if not path then
-        path = canvas.path()
-        paths[c] = path
-        order[#order + 1] = c
-      end
-      --- @type number
-      local width = math.max(1, math.min(#line, MAP_CHARS) * ADVANCE * scale)
-      path:rect(0, row * line_h, width, math.max(0.5, line_h * 0.8))
-    end
-  end
-  for _, c in ipairs(order) do
-    content:fill_path(paths[c], c)
   end
 end
 
@@ -259,6 +230,9 @@ local cache = {
   map = nil, --- @type canvas.Image?
   content = nil, --- @type canvas.Image?
   content_key = nil, --- @type string?
+  longest = 1,
+  longest_tick = -1,
+  first_line = 0,
 }
 
 --- @param buf integer
@@ -276,9 +250,27 @@ local function make_map(buf, info, cursor, pal, cw, ch)
 
   local map_w, map_h = cells * cw, info.height * ch
   local line_count = vim.api.nvim_buf_line_count(buf)
-  local line_h = map_h / line_count
-  local scale = math.min(1.0, map_w / (MAP_CHARS * ADVANCE), line_h / FONT_HEIGHT)
-  local text_mode = line_h >= TEXT_MIN_LINE and scale >= TEXT_MIN_SCALE
+  local tick = vim.api.nvim_buf_get_changedtick(buf)
+  if cache.longest_tick ~= tick then
+    local longest = 1
+    for _, line in ipairs(vim.api.nvim_buf_get_lines(buf, 0, -1, false)) do
+      longest = math.max(longest, math.min(#line, MAP_CHARS))
+    end
+    cache.longest, cache.longest_tick = longest, tick
+  end
+  local scale = map_w / (cache.longest * ADVANCE)
+  local line_h = FONT:metrics({ scale = scale }).height
+
+  local top = math.max(0, info.topline - 1) --[[@as integer]]
+  local bottom = math.min(line_count - 1, info.botline - 1) --[[@as integer]]
+  local capacity = math.max(1, math.floor(map_h / line_h))
+  local first = cache.first_line
+  if bottom >= top then
+    if top < first then first = top end
+    if bottom >= first + capacity then first = bottom - capacity + 1 end
+  end
+  first = math.max(0, math.min(first, math.max(0, line_count - capacity)))
+  cache.first_line = first
 
   if not cache.map or cache.map.w ~= map_w or cache.map.h ~= map_h then
     cache.map = canvas.image(map_w, map_h)
@@ -286,14 +278,12 @@ local function make_map(buf, info, cursor, pal, cw, ch)
   local map = cache.map
   map:fill(pal.background)
 
-  local top = math.max(0, info.topline - 1)
-  local bottom = math.min(line_count - 1, info.botline - 1)
   if bottom >= top then
-    local band_y, band_h = top * line_h, (bottom - top + 1) * line_h
+    local band_y, band_h = (top - first) * line_h, (bottom - top + 1) * line_h
     local band = canvas.path():rect(0, band_y, map_w, band_h)
     -- Fade the band's top and bottom edges into the map, the way a viewport
     -- indicator shades the lines it covers without a hard border.
-    local ramp = math.min(3, band_h / 4)
+    local ramp = math.min(3, band_h / 4) --[[@as number]]
     if ramp < 1 then
       map:fill_path(band, pal.band)
     else
@@ -310,7 +300,7 @@ local function make_map(buf, info, cursor, pal, cw, ch)
     end
   end
   local cursor_row = math.max(0, math.min(line_count - 1, cursor))
-  map:fill_path(canvas.path():rect(0, cursor_row * line_h, map_w, line_h), pal.cursor)
+  map:fill_path(canvas.path():rect(0, (cursor_row - first) * line_h, map_w, line_h), pal.cursor)
 
   local key = table.concat({
     vim.api.nvim_buf_get_changedtick(buf),
@@ -318,17 +308,13 @@ local function make_map(buf, info, cursor, pal, cw, ch)
     map_h,
     line_h,
     scale,
-    text_mode and 1 or 0,
+    first,
     vim.g.colors_name or '',
   }, ',')
   if cache.content_key ~= key then
-    local runs, lines, colored = runs_for(buf, pal.text)
+    local runs = runs_for(buf, pal.text)
     local content = canvas.image(map_w, map_h)
-    if text_mode then
-      draw_runs(content, runs, line_h, scale)
-    else
-      draw_bars(content, lines, colored, line_h, scale)
-    end
+    draw_runs(content, runs, line_h, scale, first)
     cache.content, cache.content_key = content, key
   end
   if cache.content then map:draw(cache.content, 0, 0) end

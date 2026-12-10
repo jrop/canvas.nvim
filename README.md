@@ -1,7 +1,7 @@
 # canvas.nvim
 
 canvas.nvim is a pure-LuaJIT image library: it draws antialiased shapes and
-bitmap text into an RGBA buffer, and it encodes and decodes PNG without an image
+outline text into an RGBA buffer, and it encodes and decodes PNG without an image
 library, an external process, or a temporary file. An example of this is a
 plugin that draws a sparkline into a 200×40 image, calls `canvas.png.encode`,
 and hands the bytes to [img.nvim](https://github.com/jrop/img.nvim) to place in
@@ -13,7 +13,7 @@ it stores pixels in FFI byte arrays and uses the `bit` library; the LuaJIT that
 Neovim embeds is enough. Nothing else is required: when the host has a system zlib, which macOS and
 Linux distributions ship, PNG compression runs through it via the FFI, and
 otherwise through the library's own Lua implementation. The specs run on Neovim
-0.10.4, 0.11.7, 0.12.6, and nightly.
+0.10.4, 0.11.7, 0.12.7, 0.13.0, and nightly.
 
 This README follows the four Diátaxis modes. A tutorial teaches the library
 from a blank image; how-to guides solve specific tasks; the reference lists
@@ -168,8 +168,8 @@ img:fill_path(canvas.path():circle(40, 60, 20), canvas.gradient.radial(40, 60, 2
 
 For anything a gradient cannot express, change the pixels directly with
 `edit`. It hands a function the whole image at once, as a pointer to straight
-RGBA bytes, rather than calling it once per pixel, because the pixels may live
-on a GPU, where every call is a round trip.
+RGBA bytes, rather than calling it once per pixel, because per-pixel calls
+would dominate the drawing they describe.
 
 ```lua
 -- Darken every other column.
@@ -217,8 +217,9 @@ Measure with the font and options you draw with, so the box and the glyphs
 agree.
 
 ```lua
-local opts = { scale = 2 }
-local w, h = canvas.font.default:measure('canvas.nvim', opts)
+local font = canvas.font.default()
+local opts = { font = font, size = 32 }
+local w, h = font:measure('canvas.nvim', opts)
 img:text('canvas.nvim', math.floor((img.w - w) / 2), img.h - h - 4, color.WHITE, opts)
 ```
 
@@ -226,17 +227,19 @@ For alignment around a point, pass `align` (`'left'`, `'center'`, `'right'`)
 and `valign` (`'top'`, `'middle'`, `'bottom'`, `'baseline'`) instead of
 measuring.
 
-### Use a BDF font
+### Find a font
 
-Load any BDF bitmap font and pass it as `font`. Strings are decoded as UTF-8,
-so a font with wide coverage, such as Spleen or GNU Unifont, draws accented
-letters and symbols.
+`canvas.font.default()` loads the font the user's `vim.g.canvas_font`,
+`vim.g.font`, and `guifont` settings prefer, resolved through fontconfig
+when present and otherwise by scanning the platform font directories.
+`canvas.font.find(spec)` accepts a file path or a family name (including
+a `guifont`-style entry such as `JetBrains Mono:h14:b`). Strings are
+decoded as UTF-8, so a font with wide coverage draws accented letters and
+symbols.
 
 ```lua
-local f = assert(io.open('spleen-8x16.bdf'))
-local font = canvas.font.bdf(f:read '*a')
-f:close()
-img:text('Héllo ✓', 4, 4, color.WHITE, { font = font })
+local font = canvas.font.find('JetBrains Mono')
+img:text('Héllo ✓', 4, 4, color.WHITE, { font = font, size = 28 })
 ```
 
 ### Compose images
@@ -276,8 +279,9 @@ for a short label and a few milliseconds for a screenful. When the same text is
 redrawn every frame, draw it into an image once and draw that image instead.
 
 ```lua
-local opts = { scale = 2 }
-local w, h = canvas.font.default:measure(label, opts)
+local font = canvas.font.default()
+local opts = { font = font, size = 32 }
+local w, h = font:measure(label, opts)
 local cached = canvas.image(w, h)
 cached:text(label, 0, 0, color.WHITE, opts)
 -- every frame:
@@ -342,14 +346,13 @@ stroke is thicker vertically than horizontally. Fills of rectangles and other
 straight-edged shapes come out exact, so draw those in cells, and draw round
 shapes and strokes in pixels, at `col * cw, row * ch`.
 
-Text follows the same rule. Its glyphs are square bitmaps, so place it in
-pixels, and give it a whole-number scale so every glyph pixel lands on whole
-screen pixels. The scale that makes the 8×8 font one line tall is
-`ch / canvas.font.default.height`: 2 for 16-pixel cells, 4 for 32-pixel cells.
+Text follows the same rule. Glyphs are true contours, so place text in
+pixels at a `size` you choose, and it stays sharp at cell height: an em
+size of `ch` makes one line of text exactly one cell tall.
 
 ```lua
-local scale = math.max(1, math.floor(ch / canvas.font.default.height))
-panel:text('ready', 2 * cw, 3 * ch, '#cdd6f4', { scale = scale })
+local font = canvas.font.default()
+panel:text('ready', 2 * cw, 3 * ch, '#cdd6f4', { font = font, size = ch })
 ```
 
 ### Run the animated example
@@ -364,7 +367,7 @@ dependency in `lua/canvas/vendor/img.lua`, so it needs nothing else installed.
 ### Run the minimap example
 
 `examples/minimap.lua` draws a minimap of the current window's buffer along the
-window's right edge. It lays the buffer out with the built-in 8×8 font, colors
+window's right edge. It lays the buffer out with the found default font, colors
 each run by its treesitter capture, and shades the lines in view with a
 gradient. It runs under the same conditions and with the same vendored img.nvim
 as the animated example.
@@ -377,11 +380,14 @@ All tasks go through `mise`.
 mise run fmt          # format with stylua
 mise run fmt:check    # check formatting
 mise run lint         # type-check with emmylua_check
-mise run test         # run the specs on Neovim 0.12.6
-mise run test:all     # run them on 0.10.4, 0.11.7, 0.12.6, and nightly
+mise run test         # run the specs on Neovim 0.13.0
+mise run test:all     # run them on 0.10.4, 0.11.7, 0.12.7, 0.13.0, and nightly
 mise run test:coverage
 mise run ci           # fmt:check, lint, test:all
 ```
+
+`mise install` fetches the pinned tools, so every task above runs the same
+locally and in CI.
 
 The specs run on the vendored test.nvim runner, so nothing beyond `mise`
 installs. To run one spec file, or narrow by case name, invoke the runner:
@@ -416,41 +422,36 @@ without instruction._
 | --------------------------------- | --------------------------------------------------- |
 | `canvas.image(w, h, paint?)`      | Create an image, transparent unless `paint` is set. |
 | `canvas.image.from_bytes(w, h, s)` | Create an image from straight RGBA bytes, the layout `img:bytes()` returns. |
+| `canvas.image.decode(bytes)`    | Decode an image from encoded bytes, sniffing the format. PNG today. |
 | `canvas.path()`                   | Create an empty path.                               |
 | `canvas.transform(a?, b?, c?, d?, e?, f?)` | Create a transform from its six entries, or the identity. |
 | `canvas.mask(w, h)`               | Create an empty clip mask.                          |
 | `canvas.gradient`                 | `linear` and `radial` gradient constructors.        |
+| `canvas.pattern(src, opts?)`      | An image as a paint, sampled in the shape's own coordinates. |
 | `canvas.color`                    | Color constructors and constants.                   |
-| `canvas.font`                     | The default font and the BDF loader; fonts measure text. |
+| `canvas.font`                     | Font finding/loading (`find`, `default`, `truetype`); fonts measure text. |
 | `canvas.png`                      | `encode` and `decode`.                              |
-| `canvas.flush()`                  | Wait for drawing that is still pending. Reads do this by themselves; on the CPU it does nothing. |
-| `canvas.backend()`                | `'gpu'` or `'cpu'`, the backend drawing for this process, and why the GPU is not in use when it is not. |
 
 ### Files
 
 | File                       | Contents                                                       |
 | -------------------------- | -------------------------------------------------------------- |
 | `lua/canvas/init.lua`      | The public module table.                                       |
-| `lua/canvas/image.lua`     | The image API: argument checks, paints, views, and the drawing calls, each handed to the backend as a command. |
+| `lua/canvas/image.lua`     | The image API: argument checks, paints, views, and the drawing calls, each handed to the renderer as a command. |
 | `lua/canvas/command.lua`   | Drawing commands, and the shared way to turn one into polylines. |
-| `lua/canvas/backend/init.lua` | Picks the backend that draws for this process, and falls back to the CPU when the GPU fails. |
-| `lua/canvas/backend/cpu/init.lua` | The CPU backend: pixel storage, blending, and compositing in Lua. |
-| `lua/canvas/backend/cpu/raster.lua` | The CPU's coverage rasterizer: how much of each pixel a shape covers. |
-| `lua/canvas/backend/gpu.lua` | The GPU backend: a frame's commands recorded and drawn together, through wgpu-native. |
-| `lua/canvas/backend/gpu_wgsl.lua` | The GPU backend's compute shader: coverage, glyphs, and compositing, as on the CPU. |
+| `lua/canvas/render.lua` | The renderer: pixel storage, blending, and compositing in Lua. |
+| `lua/canvas/raster.lua` | The scanline rasterizer: how much of each pixel a shape covers. |
 | `lua/canvas/gradient.lua`  | Linear and radial gradients.                                   |
 | `lua/canvas/mask.lua`      | Clip masks.                                                    |
 | `lua/canvas/options.lua`   | Checking options and arguments against what each call accepts. |
 | `lua/canvas/drawing.lua`   | The options every drawing call takes.                          |
 | `lua/canvas/path.lua`      | Paths, curve flattening, and stroking.                         |
 | `lua/canvas/transform.lua` | 2D affine transforms.                                          |
-| `lua/canvas/font.lua`      | Fonts: the default, the BDF parser, UTF-8 decoding, and layout. |
-| `lua/canvas/font8x8.lua`   | The default font's glyph data.                                 |
+| `lua/canvas/font.lua`      | Fonts: TrueType loading and finding, UTF-8 decoding, and layout. |
+| `lua/canvas/ttf.lua`       | TrueType parsing in Lua: cmap, metrics, GPOS/legacy kerning, and `glyf` outlines. |
 | `lua/canvas/png.lua`       | PNG encoding and decoding.                                     |
 | `lua/canvas/zlib.lua`      | DEFLATE and CRC32, via the system zlib or a pure-Lua fallback. |
 | `lua/canvas/color.lua`     | Color constructors and constants.                              |
-| `lua/canvas/wgpu.lua`      | Fetches the pinned wgpu-native library the GPU backend draws through. |
-| `lua/canvas/wgpu_cdef.lua` | The FFI declarations of the wgpu-native functions a compute backend uses. |
 | `examples/canvas.lua`      | Animated Neovim demo that displays frames through img.nvim.    |
 | `examples/minimap.lua`     | A code minimap drawn with the built-in font and placed in its window. |
 | `scripts/workloads.lua`    | Fixed frame sequences that the benchmark and profiler run.     |
@@ -482,12 +483,12 @@ accepted.
 | `transform`    | none     | Maps the shape's own coordinates onto the image. Must be invertible. |
 | `mode`         | `'over'` | Blend mode.                                                        |
 | `opacity`      | `1`      | Scales coverage, in 0..1.                                          |
-| `clip`         | none     | A mask from `canvas.mask`, the image's size; drawing lands only where it is covered. |
+| `clip`         | none     | A mask from `canvas.mask` (the image's size), a path, or a rect `{ x, y, w, h }`, in target coordinates; drawing lands only where it is covered. |
 
 | Draw option | Default         | Notes                                     |
 | ----------- | --------------- | ----------------------------------------- |
 | `w`, `h`    | the source size | Destination size, > 0; scales when it differs. |
-| `filter`    | `'bilinear'`    | `'bilinear'` or `'nearest'`.              |
+| `filter`    | `'bilinear'`    | `'bilinear'`, `'nearest'`, or `'area'` (averages the covered source box when minifying). |
 
 | Fill option | Default     | Notes                       |
 | ----------- | ----------- | --------------------------- |
@@ -500,6 +501,8 @@ accepted.
 | `join`        | `'miter'` | `'miter'`, `'round'`, or `'bevel'`.                                  |
 | `miter_limit` | `4`       | Longest miter, as a multiple of the width, before falling to bevel; >= 1. |
 | `tolerance`   | 1/32      | How far curves and round joins may stray, in path units. `stroke_path` divides the default by its transform's largest stretch, so a scaled-up stroke stays smooth. |
+| `dash`        | none      | Dash pattern: on/off lengths in path units, repeated; an odd-length list is doubled. An empty list strokes solid. |
+| `dash_offset` | `0`       | Distance into the dash pattern at the path's start, in path units. |
 
 `stroke_path` strokes in the path's own coordinates and then applies
 `transform`, so the transform scales the width too.
@@ -511,10 +514,14 @@ A paint is one of:
 - **A color:** a `{ r, g, b[, a] }` table or a hex string.
 - **A gradient** from `canvas.gradient`, evaluated in the shape's own
   coordinates.
+- **A pattern** from `canvas.pattern(src, opts?)`: an image sampled in the
+  shape's own coordinates (one unit per source pixel), clamped at its
+  edges. Its `filter` option is `'bilinear'` (default), `'nearest'`, or
+  `'area'`.
 
-An image is drawn with `img:draw`, and per-pixel effects are done with
-`img:edit`. Anything else, such as an array `{ 255, 0, 0 }` or a function,
-raises an error naming these forms.
+An image drawn as a rectangle goes through `img:draw`, and per-pixel
+effects are done with `img:edit`. Anything else, such as an array
+`{ 255, 0, 0 }` or a function, raises an error naming these forms.
 
 | Mode        | Effect                                                                                  |
 | ----------- | --------------------------------------------------------------------------------------- |
@@ -568,8 +575,9 @@ mapping `(x, y)` to `(a x + c y + e, b x + d y + f)`, as in the HTML canvas.
 
 | Option        | Default               | Notes                                                    |
 | ------------- | --------------------- | -------------------------------------------------------- |
-| `font`        | `canvas.font.default` | A font from `canvas.font.bdf`, or the built-in 8×8 font. |
-| `scale`       | `1`                   | Upscale per glyph pixel; a fraction antialiases glyph edges. |
+| `font`        | required              | A font from `canvas.font.find`, `canvas.font.default`, or `canvas.font.truetype`. `img:text` raises without it. |
+| `scale`       | `1`                   | Multiple of the font's default em size. |
+| `size`        | none                  | Em size in pixels. Giving both `size` and `scale` raises. |
 | `spacing`     | `0`                   | Extra pixels between glyphs on a line.                   |
 | `line_height` | the scaled font height| Pixels from one line's top to the next.                  |
 | `align`       | `'left'`              | Each line's position relative to `x`.                    |
@@ -583,20 +591,29 @@ UTF-8 counts as one U+FFFD.
 
 ### Font
 
-`canvas.font.default` is the built-in 8×8 font, and `canvas.font.bdf(text)`
-parses the contents of a `.bdf` file into a font.
+`canvas.font.truetype(bytes, opts?)` loads a TrueType font from its bytes,
+parsed in Lua. `canvas.font.find(spec?, opts?)` loads one by file path or
+family name, and `canvas.font.default(opts?)` is `find(nil)`: it follows
+`vim.g.canvas_font`, `vim.g.font`, and `guifont` in that order, then the
+generic families, then any font installed on the system. Glyphs are
+unhinted contours at any size, kerning comes from the font's GPOS `kern`
+feature when it has one and from its legacy `kern` table otherwise, and
+there is no shaping. CFF-flavored OpenType fonts are not supported.
 
 | Member                       | Notes                                                                       |
 | ---------------------------- | --------------------------------------------------------------------------- |
 | `font:measure(str, opts?)`   | The `w, h` that `img:text` draws `str` in. Takes the same options as `img:text`, so one table serves both; only the layout ones change the result. |
-| `font:path(str, x, y, opts?)`| The glyphs as a path, one rectangle per run of set pixels. Also takes `align`, `valign`. |
-| `font.height`                | Line height: ascent plus descent.                                           |
-| `font.ascent`                | Pixels from the top of the line to the baseline; 7 for the built-in font.   |
-| `font.glyphs`                | Keyed by code point. Each has `w`, `h`, `x`, `y`, `advance`, `rows`.        |
-
-A glyph's `x, y` place its bitmap relative to the pen and the top of the line.
-Each entry of `rows` is an integer whose highest of `w` bits is the leftmost
-pixel. `canvas.font.bdf(text)` rejects glyphs wider than 32 pixels.
+| `font:layout(str, opts?)`    | Where each glyph sits: `placed` runs (`code`, `glyph` actually drawn, `advance`, `x`, `y`, `line`), per-line `widths`, block `w`/`h`, `scale`, `line_height`, `ascent`. Positions are relative to the block's top-left corner and match what `img:text` draws. |
+| `font:wrap(str, width, opts?)` | Lines of at most `width` pixels: greedy by word, explicit newlines kept, overlong words hard-broken between glyphs. Returns a list of strings. |
+| `font:metrics(opts?)`        | Scaled `height`, `ascent`, `descent`, `line_height`, and `scale` at `opts`' scale or size. |
+| `font:has(cp)`               | Whether the font has a glyph for code point `cp` itself, without the replacement fallback. |
+| `font:advance(cp, opts?)`    | The pen movement after the glyph `layout` would draw for `cp`, scaled; `nil` when the font has no glyph to draw. |
+| `canvas.font.truetype(bytes, opts?)` | Load a TrueType font from its bytes, parsed in Lua: glyphs become vector contours at any size, drawn through the same fill pipeline. `opts.size` is the default em size in pixels; `opts.index` selects a face within a TrueType collection (`.ttc`). |
+| `canvas.font.find(spec?, opts?)` | Find and load a font by file path or family name (a `guifont`-style entry works too); with no spec, follow `vim.g.canvas_font`, `vim.g.font`, and `guifont`, then the generic families, then any installed font. Raises naming the spec when nothing matches. |
+| `canvas.font.default(opts?)` | The found default font: `find(nil)`. |
+| `font:path(str, x, y, opts?)`| The glyphs as a path: their flattened contours. Also takes `align`, `valign`. |
+| `font.height`                | Line height in font units: ascent plus descent.                                |
+| `font.ascent`                | Font units from the top of the line to the baseline. |
 
 ### Gradient
 
@@ -610,6 +627,16 @@ are tables or hex strings. Beyond the ends, the end colors hold. Neighboring
 stops mix by coverage, as `color.mix` does, so a fade to a transparent stop
 keeps its color. A gradient is precomputed into 256 steps.
 
+### Pattern
+
+| Call                             | Notes                                                                 |
+| -------------------------------- | --------------------------------------------------------------------- |
+| `canvas.pattern(src, opts?)`     | `src` as a paint, sampled in the shape's own coordinates: one unit per source pixel, clamped at the edges. `filter` is `'bilinear'` (default), `'nearest'`, or `'area'`. |
+
+A pattern fills, strokes, and texts exactly where a color or gradient would,
+including through a `transform` (the image turns with the shape). Drawing a
+whole image into a rectangle still goes through `img:draw`.
+
 ### Mask
 
 | Call                          | Returns | Notes                                                       |
@@ -617,7 +644,9 @@ keeps its color. A gradient is precomputed into 256 steps.
 | `canvas.mask(w, h)`           | `Mask`  | Covers nothing.                                             |
 | `m:fill_path(path, opts?)`    | `m`     | Adds the path's antialiased coverage. Takes `transform` and `rule`. |
 
-Pass a mask as `clip` to any drawing call on an image of the same size.
+Pass a mask as `clip` to any drawing call on an image of the same size — or
+pass a path or a rect `{ x, y, w, h }` in target coordinates, which is
+resolved to a mask when the call is made.
 
 ### PNG
 
@@ -627,7 +656,8 @@ Pass a mask as `clip` to any drawing call on an image of the same size.
 | `png.decode(bytes)`  | `Image`  | Every color type and bit depth; 16-bit keeps the high byte. Not interlaced. |
 
 Decoding raises on a bad signature, a chunk checksum mismatch, a corrupt zlib
-stream, or an interlaced image.
+stream, or an interlaced image. `canvas.image.decode(bytes)` sniffs the
+format instead: only PNG is supported, and other formats raise by name.
 
 ### Color
 
@@ -681,30 +711,15 @@ simpler on premultiplied values, so the blend modes convert to premultiplied
 form, combine, and convert back. Storing straight values is what keeps `edit`
 exact and lets `bytes` and the encoder copy rows without converting them.
 
-### Why drawing goes through a backend
+### Why drawing goes through commands
 
-canvas draws on the GPU when it can and on the CPU otherwise, with the same
-pixels to within one level per channel. Nothing is required to use it: the GPU
-is used only once its library is installed, with
-`require('canvas.wgpu').download()`, which fetches one pinned build of
-wgpu-native. canvas never downloads it by itself. `CANVAS_BACKEND=cpu` forces
-the CPU, and `CANVAS_BACKEND=gpu` requires the GPU, raising when it cannot be
-set up. If the GPU fails while drawing, the process switches to the CPU for
-good: the frame being drawn is lost, and the next one draws on the CPU.
-
-
-An image is a handle, not the pixels themselves: where the pixels live, and how
-a shape reaches them, belongs to a backend. The image module checks every
-argument and describes each call as a command, e.g. "this text, at this place,
-in this paint", and stops there, because backends cover pixels differently.
-The CPU backend turns each command into closed polylines and scans them, one
-at a time. The GPU backend records a frame's commands and draws them together,
-in a few passes that each run a thread per edge, row, or pixel, and it draws
-text straight from the font's bitmaps. The CPU backend is the reference: its output is
-exact. That shape is also why canvas offers no per-pixel callbacks and no
-`get` or `set`: on a GPU, every call that crosses to the pixels is a round
-trip, so pixels go in and out in bulk, through `edit`, `bytes`, and
-`from_bytes`.
+The image module checks every argument and describes each call as a
+command, e.g. "this text, at this place, in this paint", and stops there.
+The renderer turns each command into closed polylines and scans them, one
+at a time; its output is exact. That shape is also why canvas offers no
+per-pixel callbacks and no `get` or `set`: one call per pixel would
+dominate the drawing, so pixels go in and out in bulk, through `edit`,
+`bytes`, and `from_bytes`.
 
 ### How antialiasing works
 
@@ -768,11 +783,14 @@ call trusts what was checked, so nothing is checked twice.
 
 ### Current limits
 
-- Text uses bitmap fonts only: no outline fonts, shaping, kerning, or wrapping.
+- Text shaping is out of scope: no ligatures, combining-mark reordering, or
+  bidirectional reordering. Kerning (GPOS PairPos and the legacy `kern`
+  table) is applied in layout; see `font:layout` and `font:wrap`.
 - There is no `arc_to` or per-corner radius.
-- Paints are colors, gradients, and functions; there are no image patterns.
-- Glyphs are bitmaps. Untransformed text lands on whole pixels; transformed
-  text gets antialiased edges but keeps its blocky shape.
+- Pattern paints clamp at the image's edges; there is no repeat or mirror
+  tiling yet.
+- Only PNG decoding is supported; JPEG/WebP/GIF/BMP raise by name from
+  `image.decode`. (TrueType fonts are parsed in Lua and need nothing.)
 - Text costs more than copying glyph pixels would, because it is filled as a
   path: about 0.05ms for a label and 1–3ms for a 600-character paragraph.
 - Decoding rejects interlaced PNGs and drops the low byte of 16-bit channels.

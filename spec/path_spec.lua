@@ -1,7 +1,6 @@
 --- Paths, transforms, and antialiased filling.
 
 local Test = require 'canvas.vendor.test'
-require 'spec.support.cpu'
 local canvas = require 'canvas'
 local pixel = require 'spec.support.pixel'
 local describe, it = Test.describe, Test.it
