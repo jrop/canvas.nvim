@@ -1,4 +1,4 @@
---- Outline fonts: TrueType parsing (in `canvas.ttf`), finding a font by
+--- Outline fonts: OpenType parsing (in `canvas.ttf`), finding a font by
 --- path or family (`find` and `default`), and the single text layout every
 --- drawing call shares.
 
@@ -516,27 +516,7 @@ local function glyph_flat(font, glyph_index, scale)
   local key = ('%d/%d'):format(glyph_index, octave)
   local hit = cache[key]
   if hit then return hit end
-  local p = Path.new()
-  local parser = font._parser
-  for _, contour in ipairs(parser:outline_glyph(glyph_index)) do
-    if #contour > 0 then
-      p:_move(contour[1].x, contour[1].y)
-      local i = 2
-      while i <= #contour do
-        local pt = contour[i]
-        if pt.on then
-          p:_line(pt.x, pt.y)
-          i = i + 1
-        else
-          local nxt = contour[i % #contour + 1]
-          p:_quad(pt.x, pt.y, nxt.x, nxt.y)
-          i = i + 2
-        end
-      end
-      p:_close()
-    end
-  end
-  local lines = p:flatten((1 / 32) / 2 ^ octave)
+  local lines = font._parser:glyph_path(glyph_index):flatten((1 / 32) / 2 ^ octave)
   cache[key] = lines
   return lines
 end
@@ -577,9 +557,9 @@ local TRUETYPE_OPTIONS = {
 
 --- Kerning comes from the font's GPOS `kern` feature when it has one,
 --- else its legacy `kern` table. There is no shaping, ligature
---- substitution, or color emoji. CFF-flavored OpenType fonts and
---- hinting are not supported.
---- @param bytes string The contents of a `.ttf` (or `.ttc`) file.
+--- substitution, or color emoji. Outlines come from `glyf` or `CFF `
+--- tables; CFF2 (variable) outlines and hinting are not supported.
+--- @param bytes string The contents of a `.ttf`, `.otf`, or `.ttc` file.
 --- @param opts? canvas.TrueTypeOpts
 --- @return canvas.Font
 function M.truetype(bytes, opts)

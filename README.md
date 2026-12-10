@@ -448,7 +448,8 @@ without instruction._
 | `lua/canvas/path.lua`      | Paths, curve flattening, and stroking.                         |
 | `lua/canvas/transform.lua` | 2D affine transforms.                                          |
 | `lua/canvas/font.lua`      | Fonts: TrueType loading and finding, UTF-8 decoding, and layout. |
-| `lua/canvas/ttf.lua`       | TrueType parsing in Lua: cmap, metrics, GPOS/legacy kerning, and `glyf` outlines. |
+| `lua/canvas/ttf.lua`       | OpenType parsing in Lua: cmap, metrics, GPOS/legacy kerning, and `glyf` outlines. |
+| `lua/canvas/cff.lua`       | CFF outlines (`.otf`): the `CFF ` table and its Type 2 charstrings. |
 | `lua/canvas/png.lua`       | PNG encoding and decoding.                                     |
 | `lua/canvas/zlib.lua`      | DEFLATE and CRC32, via the system zlib or a pure-Lua fallback. |
 | `lua/canvas/color.lua`     | Color constructors and constants.                              |
@@ -598,7 +599,8 @@ family name, and `canvas.font.default(opts?)` is `find(nil)`: it follows
 generic families, then any font installed on the system. Glyphs are
 unhinted contours at any size, kerning comes from the font's GPOS `kern`
 feature when it has one and from its legacy `kern` table otherwise, and
-there is no shaping. CFF-flavored OpenType fonts are not supported.
+there is no shaping. Outlines come from TrueType `glyf` or CFF tables, so
+`.otf` fonts such as STIX Two Math load too; CFF2 (variable) fonts do not.
 
 | Member                       | Notes                                                                       |
 | ---------------------------- | --------------------------------------------------------------------------- |
@@ -608,7 +610,7 @@ there is no shaping. CFF-flavored OpenType fonts are not supported.
 | `font:metrics(opts?)`        | Scaled `height`, `ascent`, `descent`, `line_height`, and `scale` at `opts`' scale or size. |
 | `font:has(cp)`               | Whether the font has a glyph for code point `cp` itself, without the replacement fallback. |
 | `font:advance(cp, opts?)`    | The pen movement after the glyph `layout` would draw for `cp`, scaled; `nil` when the font has no glyph to draw. |
-| `canvas.font.truetype(bytes, opts?)` | Load a TrueType font from its bytes, parsed in Lua: glyphs become vector contours at any size, drawn through the same fill pipeline. `opts.size` is the default em size in pixels; `opts.index` selects a face within a TrueType collection (`.ttc`). |
+| `canvas.font.truetype(bytes, opts?)` | Load a TrueType or CFF-flavored OpenType font from its bytes, parsed in Lua: glyphs become vector contours at any size, drawn through the same fill pipeline. `opts.size` is the default em size in pixels; `opts.index` selects a face within a TrueType collection (`.ttc`). |
 | `canvas.font.find(spec?, opts?)` | Find and load a font by file path or family name (a `guifont`-style entry works too); with no spec, follow `vim.g.canvas_font`, `vim.g.font`, and `guifont`, then the generic families, then any installed font. Raises naming the spec when nothing matches. |
 | `canvas.font.default(opts?)` | The found default font: `find(nil)`. |
 | `font:path(str, x, y, opts?)`| The glyphs as a path: their flattened contours. Also takes `align`, `valign`. |
@@ -787,10 +789,12 @@ call trusts what was checked, so nothing is checked twice.
   bidirectional reordering. Kerning (GPOS PairPos and the legacy `kern`
   table) is applied in layout; see `font:layout` and `font:wrap`.
 - There is no `arc_to` or per-corner radius.
+- Variable fonts with CFF2 outlines raise by name, and so do CFF glyphs
+  built from `seac` accents.
 - Pattern paints clamp at the image's edges; there is no repeat or mirror
   tiling yet.
 - Only PNG decoding is supported; JPEG/WebP/GIF/BMP raise by name from
-  `image.decode`. (TrueType fonts are parsed in Lua and need nothing.)
+  `image.decode`. (Fonts are parsed in Lua and need nothing.)
 - Text costs more than copying glyph pixels would, because it is filled as a
   path: about 0.05ms for a label and 1–3ms for a 600-character paragraph.
 - Decoding rejects interlaced PNGs and drops the low byte of 16-bit channels.

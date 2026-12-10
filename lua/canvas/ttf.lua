@@ -1,5 +1,8 @@
---- TrueType parsing in Lua for `canvas.font.truetype`. CFF outlines are
---- not supported.
+--- OpenType font parsing in Lua for `canvas.font.truetype`: TrueType
+--- (`glyf`) outlines here, and CFF outlines through `canvas.cff`.
+
+local Cff = require 'canvas.cff'
+local Path = require 'canvas.path'
 
 local M = {}
 
@@ -82,6 +85,7 @@ local function has_bit(flags, bit) return flags % (bit * 2) >= bit end
 --- @field _groups integer
 --- @field _kern table<integer, integer>
 --- @field _gpos canvas.TtfPairPos[][] Each kern lookup's PairPos subtables.
+--- @field _cff canvas.Cff? The CFF outlines, when the font has no `glyf` table.
 local Font = {}
 Font.__index = Font
 
@@ -246,13 +250,12 @@ function M.parse(bytes, index)
   local s = bytes
   local face = face_offset(s, index)
   local version = s:sub(face + 1, face + 4)
-  if version == 'OTTO' then error('font.truetype: CFF outlines are not supported', 0) end
-  if version ~= '\0\1\0\0' and version ~= 'true' and version ~= 'typ1' then
+  if version ~= '\0\1\0\0' and version ~= 'true' and version ~= 'typ1' and version ~= 'OTTO' then
     error('font.truetype: not a TrueType font', 0)
   end
   local _, tables = face_tables(s, index)
-  if not tables.glyf then
-    if tables['CFF '] then error('font.truetype: CFF outlines are not supported', 0) end
+  if not tables.glyf and not tables['CFF '] then
+    if tables.CFF2 then error('font.truetype: CFF2 outlines are not supported', 0) end
     error('font.truetype: not a TrueType font', 0)
   end
   local head = tables.head
@@ -264,6 +267,7 @@ function M.parse(bytes, index)
     num_glyphs = u16(s, tables.maxp + 4),
     _adv_cache = {},
     _simple_cache = {},
+    _cff = not tables.glyf and Cff.parse(s, tables['CFF ']) or nil,
   }, Font)
   local hhea = tables.hhea
   f.ascent = i16(s, hhea + 4)
@@ -840,8 +844,33 @@ function Font:_outline_glyph(glyph, m, depth)
   return contours
 end
 
+--- The glyph's outline in font units, y up. A TrueType contour starts
+--- on-curve, and each off-curve point is the control point of a quadratic
+--- that ends at the next point.
 --- @param glyph integer
---- @return canvas.TtfPoint[][] Font units, y up.
-function Font:outline_glyph(glyph) return self:_outline_glyph(glyph, nil, 0) end
+--- @return canvas.Path
+function Font:glyph_path(glyph)
+  if self._cff then return Cff.glyph_path(self._cff, glyph) end
+  local p = Path.new()
+  for _, contour in ipairs(self:_outline_glyph(glyph, nil, 0)) do
+    if #contour > 0 then
+      p:_move(contour[1].x, contour[1].y)
+      local i = 2
+      while i <= #contour do
+        local pt = contour[i]
+        if pt.on then
+          p:_line(pt.x, pt.y)
+          i = i + 1
+        else
+          local nxt = contour[i % #contour + 1]
+          p:_quad(pt.x, pt.y, nxt.x, nxt.y)
+          i = i + 2
+        end
+      end
+      p:_close()
+    end
+  end
+  return p
+end
 
 return M

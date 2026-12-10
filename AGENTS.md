@@ -166,8 +166,15 @@ are a shared toolbox the renderer calls as it needs.
   its first subtable that covers a pair), face names read straight from
   the file for the installed-font scan, and `glyf` outlines (simple flag-run decoding,
   composite glyphs with XY offsets, scale matrices, and anchor-point
-  matching). Glyphs decode lazily per codepoint. CFF outlines and hinting
-  are not supported.
+  matching). Glyphs decode lazily per codepoint. `glyph_path` returns any
+  glyph, `glyf` or CFF, as a `canvas.Path` in font units. Hinting is not
+  supported.
+- **`lua/canvas/cff.lua`** — CFF outlines for `.otf` fonts: the `CFF `
+  table's INDEXes and DICTs (CID-keyed fonts included, through FDArray and
+  FDSelect formats 0 and 3), and a Type 2 charstring interpreter (every
+  path operator, flex included, hint masks skipped by stem count, local
+  and global subroutines) that draws a glyph as a path. CFF2, `seac`
+  accents, and the deprecated arithmetic operators raise by name.
 - **`lua/canvas/color.lua`** — colors, and `try_unpack`, the one place that
   decides what a color is.
 - **`lua/canvas/png.lua`** — lossless encoding (exact palette with `tRNS`, else

@@ -50,18 +50,19 @@ describe('TrueType fonts', function()
     assert.ok(w < wa + wv, ('AV kerned narrower than A+V: %s < %s+%s'):format(w, wa, wv))
   end)
 
-  it('applies GPOS kerning from a font with no legacy kern table', function()
-    local gpos_only = read_first { '/System/Library/Fonts/NewYork.ttf' }
-    if not gpos_only then
-      pending 'needs a GPOS-only system font'
-      return
-    end
-    local font = canvas.font.truetype(gpos_only, { size = 32 })
-    local wa = font:measure('A', { size = 32 })
-    local wv = font:measure('V', { size = 32 })
-    local w = font:measure('AV', { size = 32 })
-    assert.ok(w < wa + wv, ('GPOS AV kerned narrower than A+V: %s < %s+%s'):format(w, wa, wv))
-  end)
+  local gpos_only = read_first { '/System/Library/Fonts/NewYork.ttf' }
+  local gpos_case = 'applies GPOS kerning from a font with no legacy kern table'
+  if gpos_only then
+    it(gpos_case, function()
+      local font = canvas.font.truetype(gpos_only, { size = 32 })
+      local wa = font:measure('A', { size = 32 })
+      local wv = font:measure('V', { size = 32 })
+      local w = font:measure('AV', { size = 32 })
+      assert.ok(w < wa + wv, ('GPOS AV kerned narrower than A+V: %s < %s+%s'):format(w, wa, wv))
+    end)
+  else
+    pending(gpos_case .. ' (needs New York)')
+  end
 
   it('renders anchor composites (accented letters)', function()
     local font = canvas.font.truetype(bytes, { size = 32 })
@@ -75,19 +76,6 @@ describe('TrueType fonts', function()
       end
     end
     assert.ok(ink_top_right, 'accent inks above the x-height')
-  end)
-
-  it('selects faces from a TrueType collection by index', function()
-    local ttc = read_first { '/System/Library/Fonts/Helvetica.ttc' }
-    if not ttc then
-      pending 'needs a system TrueType collection'
-      return
-    end
-    local face = canvas.font.truetype(ttc, { index = 1, size = 32 })
-    assert.ok(face:has(65), 'second face has A')
-    assert.ok(canvas.font.truetype(ttc, { size = 32 }):has(65), 'first face by default has A')
-    assert.raises(function() return canvas.font.truetype(ttc, { index = 99 }) end, 'font.truetype')
-    assert.raises(function() return canvas.font.truetype(bytes, { index = 1 }) end, 'font.truetype')
   end)
 
   it('rejects bytes that are not a TrueType font', function()
@@ -109,25 +97,26 @@ describe('TrueType fonts', function()
     end
   end)
 
-  it('renders Menlo glyphs whose flag runs use repeats', function()
-    local menlo = read_first { '/System/Library/Fonts/Menlo.ttc' }
-    if not menlo then
-      pending 'needs Menlo'
-      return
-    end
-    local font = canvas.font.truetype(menlo, { size = 32 })
-    for _, ch in ipairs { 'e', 'v', 'm' } do
-      local img = canvas.image(64, 48)
-      img:text(ch, 0, 0, color.WHITE, { font = font, size = 32 })
-      local ink, get = 0, pixel.reader(img)
-      for y = 0, img.h - 1 do
-        for x = 0, img.w - 1 do
-          if select(4, get(x, y)) > 0 then ink = ink + 1 end
+  local menlo = read_first { '/System/Library/Fonts/Menlo.ttc' }
+  local menlo_case = 'renders Menlo glyphs whose flag runs use repeats'
+  if menlo then
+    it(menlo_case, function()
+      local font = canvas.font.truetype(menlo, { size = 32 })
+      for _, ch in ipairs { 'e', 'v', 'm' } do
+        local img = canvas.image(64, 48)
+        img:text(ch, 0, 0, color.WHITE, { font = font, size = 32 })
+        local ink, get = 0, pixel.reader(img)
+        for y = 0, img.h - 1 do
+          for x = 0, img.w - 1 do
+            if select(4, get(x, y)) > 0 then ink = ink + 1 end
+          end
         end
+        assert.ok(ink > 100, ('Menlo %s inks %d pixels'):format(ch, ink))
       end
-      assert.ok(ink > 100, ('Menlo %s inks %d pixels'):format(ch, ink))
-    end
-  end)
+    end)
+  else
+    pending(menlo_case .. ' (needs Menlo)')
+  end
 end)
 
 describe('font.find', function()
@@ -231,6 +220,24 @@ describe('TrueType fonts built for the spec', function()
   local AV_PAIR = { format = 1, pairs = { [A] = { [V] = -3 } } }
   local AV_CLASS =
     { format = 2, class1 = { [A] = 1 }, class2 = { [V] = 1 }, values = { [1] = { [1] = -2 } } }
+
+  it('selects faces from a TrueType collection by index', function()
+    local function only(cp)
+      return { glyphs = { { cp = cp, advance = 10, contours = builder.box(0, 0, 5, 5) } } }
+    end
+    local ttc = builder.collection { only(65), only(66) }
+    local first, second = canvas.font.truetype(ttc), canvas.font.truetype(ttc, { index = 1 })
+    assert.ok(first:has(65) and not first:has(66), 'index 0 by default is the first face')
+    assert.ok(second:has(66) and not second:has(65), 'index 1 is the second face')
+    assert.raises(
+      function() canvas.font.truetype(ttc, { index = 2 }) end,
+      'face index 2 out of range (collection has 2 faces)'
+    )
+    assert.raises(
+      function() canvas.font.truetype(builder.build(only(65)), { index = 1 }) end,
+      'not a collection'
+    )
+  end)
 
   it('places a composite part by a negative byte offset', function()
     local bytes = builder.build {
@@ -345,5 +352,373 @@ describe('font.find through fontconfig', function()
     )
     vim.g.canvas_font, vim.g.font, vim.o.guifont = saved[1], saved[2], saved[3]
     if not ok then error(err, 0) end
+  end)
+end)
+
+describe('CFF fonts built for the spec', function()
+  local builder = require 'spec.support.ttf_builder'
+
+  --- A CFF font whose 'B' is the glyph `cs` draws.
+  --- @param cs canvas.spec.Charstring
+  --- @param cff? canvas.spec.Cff
+  --- @return string
+  local function font_of(cs, cff)
+    return builder.build { cff = cff or {}, glyphs = { { cp = 66, advance = 30, charstring = cs } } }
+  end
+
+  --- @param str string
+  --- @param bytes string
+  --- @return fun(x: integer, y: integer): integer alpha
+  local function draw(bytes, str)
+    local img = canvas.image(40, 30)
+    img:text(str, 0, 0, color.WHITE, { font = canvas.font.truetype(bytes), size = 10 })
+    local get = pixel.reader(img)
+    return function(x, y) return select(4, get(x, y)) end
+  end
+
+  --- Asserts that `str` in the font `bytes` covers the pixels `shape` does.
+  --- The shape lists path commands in font units, y up, at the pen:
+  --- `{ 'move', x, y }`, `{ 'line', x, y }`, and `{ 'cubic', x1, y1, x2, y2, x, y }`.
+  --- @param bytes string
+  --- @param shape (string|number)[][]
+  --- @param str? string Defaults to 'B'.
+  local function assert_draws(bytes, shape, str)
+    local got = draw(bytes, str or 'B')
+    local p = canvas.path()
+    for _, cmd in ipairs(shape) do
+      local pts = {}
+      for i = 2, #cmd, 2 do
+        pts[#pts + 1], pts[#pts + 2] = cmd[i], 20 - cmd[i + 1]
+      end
+      if cmd[1] == 'move' then
+        p:close():move_to(unpack(pts))
+      elseif cmd[1] == 'line' then
+        p:line_to(unpack(pts))
+      else
+        p:cubic_to(unpack(pts))
+      end
+    end
+    local img = canvas.image(40, 30)
+    img:fill_path(p:close(), color.WHITE)
+    local want = pixel.reader(img)
+    local ink = 0
+    for y = 0, 29 do
+      for x = 0, 39 do
+        local have, expected = got(x, y), select(4, want(x, y))
+        ink = ink + have
+        -- Glyphs and paths flatten curves to chords within 1/32 px of the
+        -- curve, each on its own, which moves a pixel by at most 8 of 255.
+        if math.abs(have - expected) > 8 then
+          error(('pixel %d,%d: got %d, want %d'):format(x, y, have, expected), 2)
+        end
+      end
+    end
+    assert.ok(ink > 0, 'the glyph inks')
+  end
+
+  local BOX = { { 'move', 1, 1 }, { 'line', 6, 1 }, { 'line', 6, 6 }, { 'line', 1, 6 } }
+
+  it('draws glyphs of moves and lines', function()
+    local bytes = builder.build {
+      cff = {},
+      glyphs = { { cp = 66, advance = 30, contours = builder.box(1, 1, 6, 6) } },
+    }
+    assert_draws(bytes, BOX)
+  end)
+
+  --- @type {[1]: string, [2]: canvas.spec.Charstring, [3]: (string|number)[][]}[]
+  local CASES = {
+    { 'hlineto', { 1, 1, 'rmoveto', 5, 5, -5, 'hlineto', 'endchar' }, BOX },
+    {
+      'vlineto',
+      { 1, 1, 'rmoveto', 5, 5, -5, 'vlineto', 'endchar' },
+      { { 'move', 1, 1 }, { 'line', 1, 6 }, { 'line', 6, 6 }, { 'line', 6, 1 } },
+    },
+    {
+      'rrcurveto',
+      { 1, 1, 'rmoveto', 8, 0, 'rlineto', 0, 4, -2, 4, -6, 4, 'rrcurveto', 'endchar' },
+      { { 'move', 1, 1 }, { 'line', 9, 1 }, { 'cubic', 9, 5, 7, 9, 1, 13 } },
+    },
+    {
+      'hhcurveto',
+      { 1, 2, 'rmoveto', 1, 3, 2, 2, 3, -1, -2, 4, -5, 'hhcurveto', 'endchar' },
+      { { 'move', 1, 2 }, { 'cubic', 4, 3, 6, 5, 9, 5 }, { 'cubic', 8, 5, 6, 9, 1, 9 } },
+    },
+    {
+      'vvcurveto',
+      { 2, 1, 'rmoveto', 1, 3, 2, 2, 3, 'vvcurveto', 'endchar' },
+      { { 'move', 2, 1 }, { 'cubic', 3, 4, 5, 6, 5, 9 } },
+    },
+    {
+      'hvcurveto',
+      { 1, 1, 'rmoveto', 4, 2, 3, 4, 2, -3, 2, -2, 1, 'hvcurveto', 'endchar' },
+      { { 'move', 1, 1 }, { 'cubic', 5, 1, 7, 4, 7, 8 }, { 'cubic', 7, 10, 4, 12, 2, 13 } },
+    },
+    {
+      'vhcurveto',
+      { 1, 1, 'rmoveto', 4, 2, 3, 4, 2, -1, 3, 1, 1, 'vhcurveto', 'endchar' },
+      { { 'move', 1, 1 }, { 'cubic', 1, 5, 3, 8, 7, 8 }, { 'cubic', 9, 8, 8, 11, 9, 12 } },
+    },
+    {
+      'rcurveline',
+      { 1, 1, 'rmoveto', 0, 4, 4, 4, 4, 0, 0, -8, 'rcurveline', 'endchar' },
+      { { 'move', 1, 1 }, { 'cubic', 1, 5, 5, 9, 9, 9 }, { 'line', 9, 1 } },
+    },
+    {
+      'rlinecurve',
+      { 1, 1, 'rmoveto', 8, 0, 0, 4, -4, 4, -4, 0, 'rlinecurve', 'endchar' },
+      { { 'move', 1, 1 }, { 'line', 9, 1 }, { 'cubic', 9, 5, 5, 9, 1, 9 } },
+    },
+    {
+      'flex',
+      { 1, 1, 'rmoveto', 2, 4, 2, 2, 2, 0, 2, 0, 2, -2, 2, -4, 50, 'flex', 'endchar' },
+      { { 'move', 1, 1 }, { 'cubic', 3, 5, 5, 7, 7, 7 }, { 'cubic', 9, 7, 11, 5, 13, 1 } },
+    },
+    {
+      'hflex',
+      { 1, 1, 'rmoveto', 2, 2, 3, 2, 2, 2, 2, 'hflex', 'endchar' },
+      { { 'move', 1, 1 }, { 'cubic', 3, 1, 5, 4, 7, 4 }, { 'cubic', 9, 4, 11, 1, 13, 1 } },
+    },
+    {
+      'hflex1',
+      { 1, 1, 'rmoveto', 2, 1, 2, 2, 2, 2, 2, -2, 2, 'hflex1', 'endchar' },
+      { { 'move', 1, 1 }, { 'cubic', 3, 2, 5, 4, 7, 4 }, { 'cubic', 9, 4, 11, 2, 13, 1 } },
+    },
+    {
+      'flex1',
+      { 1, 1, 'rmoveto', 2, 1, 2, 2, 2, 1, 2, -1, 2, -2, 2, 'flex1', 'endchar' },
+      { { 'move', 1, 1 }, { 'cubic', 3, 2, 5, 4, 7, 5 }, { 'cubic', 9, 4, 11, 2, 13, 1 } },
+    },
+    {
+      'a width before rmoveto',
+      { 7, 1, 1, 'rmoveto', 5, 5, -5, 'hlineto', 'endchar' },
+      BOX,
+    },
+    {
+      'a width before hmoveto',
+      { 7, 1, 'hmoveto', 5, 5, -5, 'hlineto', 'endchar' },
+      { { 'move', 1, 0 }, { 'line', 6, 0 }, { 'line', 6, 5 }, { 'line', 1, 5 } },
+    },
+    {
+      'a width before vmoveto',
+      { 7, 1, 'vmoveto', 5, 5, -5, 'vlineto', 'endchar' },
+      { { 'move', 0, 1 }, { 'line', 0, 6 }, { 'line', 5, 6 }, { 'line', 5, 1 } },
+    },
+    {
+      'a width before stem hints, and a hint mask after implied stems',
+      {
+        7,
+        0,
+        1,
+        3,
+        1,
+        'hstem',
+        0,
+        1,
+        'vstemhm',
+        0,
+        1,
+        'hintmask',
+        { raw = '\255' },
+        1,
+        1,
+        'rmoveto',
+        5,
+        5,
+        -5,
+        'hlineto',
+        'endchar',
+      },
+      BOX,
+    },
+    {
+      'two mask bytes past eight stems',
+      {
+        0,
+        1,
+        2,
+        1,
+        4,
+        1,
+        6,
+        1,
+        8,
+        1,
+        'hstemhm',
+        0,
+        1,
+        2,
+        1,
+        4,
+        1,
+        6,
+        1,
+        'vstemhm',
+        'hintmask',
+        { raw = '\255\255' },
+        'cntrmask',
+        { raw = '\255\255' },
+        1,
+        1,
+        'rmoveto',
+        5,
+        5,
+        -5,
+        'hlineto',
+        'endchar',
+      },
+      BOX,
+    },
+    {
+      'fractional operands',
+      { 1.5, 1, 'rmoveto', 4.5, 0, 'rlineto', 0, 5, 'rlineto', -4.5, 0, 'rlineto', 'endchar' },
+      { { 'move', 1.5, 1 }, { 'line', 6, 1 }, { 'line', 6, 6 }, { 'line', 1.5, 6 } },
+    },
+    {
+      'two-byte operands',
+      { 1, 1, 'rmoveto', 200, 0, 'rlineto', -195, 5, 'rlineto', -5, 0, 'rlineto', 'endchar' },
+      { { 'move', 1, 1 }, { 'line', 201, 1 }, { 'line', 6, 6 }, { 'line', 1, 6 } },
+    },
+    {
+      'three-byte operands',
+      { 1, 1, 'rmoveto', 1200, 0, 'rlineto', -1195, 5, 'rlineto', -5, 0, 'rlineto', 'endchar' },
+      { { 'move', 1, 1 }, { 'line', 1201, 1 }, { 'line', 6, 6 }, { 'line', 1, 6 } },
+    },
+    {
+      'two contours',
+      { 1, 1, 'rmoveto', 2, 2, -2, 'hlineto', 5, -2, 'rmoveto', 2, 2, -2, 'vlineto', 'endchar' },
+      {
+        { 'move', 1, 1 },
+        { 'line', 3, 1 },
+        { 'line', 3, 3 },
+        { 'line', 1, 3 },
+        { 'move', 6, 1 },
+        { 'line', 6, 3 },
+        { 'line', 8, 3 },
+        { 'line', 8, 1 },
+      },
+    },
+  }
+
+  for _, case in ipairs(CASES) do
+    it('draws ' .. case[1], function() assert_draws(font_of(case[2]), case[3]) end)
+  end
+
+  it('calls local and global subroutines through their bias', function()
+    local hline = { 5, 5, -5, 'hlineto', 'return' }
+    local glyph = { 1, 1, 'rmoveto', -107, 'callsubr', 'endchar' }
+    assert_draws(font_of(glyph, { subrs = { hline } }), BOX)
+    glyph = { 1, 1, 'rmoveto', -107, 'callgsubr', 'endchar' }
+    assert_draws(font_of(glyph, { gsubrs = { hline } }), BOX)
+  end)
+
+  it('biases subroutine numbers by 1131 from 1240 subroutines on', function()
+    local subrs = { { 5, 5, -5, 'hlineto', 'return' } } --- @type canvas.spec.Charstring[]
+    for i = 2, 1240 do
+      subrs[i] = { 'return' }
+    end
+    assert_draws(font_of({ 1, 1, 'rmoveto', -1131, 'callsubr', 'endchar' }, { subrs = subrs }), BOX)
+  end)
+
+  it('ends the glyph at an endchar inside a subroutine', function()
+    local cff = {
+      gsubrs = { { -107, 'callsubr', 'return' } },
+      subrs = { { 5, 5, -5, 'hlineto', 'endchar' } },
+    }
+    local glyph =
+      { 1, 1, 'rmoveto', -107, 'callgsubr', 20, 20, 'rmoveto', 9, 9, 'hlineto', 'endchar' }
+    assert_draws(font_of(glyph, cff), BOX)
+  end)
+
+  for _, format in ipairs { 0, 3 } do
+    it(
+      ("picks each glyph's local subroutines through FDSelect format %d"):format(format),
+      function()
+        local glyph = { 1, 1, 'rmoveto', -107, 'callsubr', 'endchar' }
+        local bytes = builder.build {
+          cff = {
+            fd_format = format,
+            fds = {
+              { subrs = { { 5, 0, 'rlineto', 0, 5, 'rlineto', 'return' } } },
+              { subrs = { { 0, 5, 'rlineto', 5, 0, 'rlineto', 'return' } } },
+            },
+          },
+          glyphs = {
+            { cp = 65, advance = 30, charstring = glyph, fd = 0 },
+            { cp = 66, advance = 30, charstring = glyph, fd = 1 },
+          },
+        }
+        assert_draws(bytes, { { 'move', 1, 1 }, { 'line', 6, 1 }, { 'line', 6, 6 } }, 'A')
+        assert_draws(bytes, { { 'move', 1, 1 }, { 'line', 1, 6 }, { 'line', 6, 6 } }, 'B')
+      end
+    )
+  end
+
+  it('kerns and measures CFF glyphs from GPOS', function()
+    local bytes = builder.build {
+      cff = {},
+      glyphs = {
+        { cp = 65, advance = 10, contours = builder.box(0, 0, 5, 5) },
+        { cp = 86, advance = 10, contours = builder.box(0, 0, 5, 5) },
+      },
+      gpos = {
+        features = { { 0 } },
+        lookups = { { subtables = { { format = 1, pairs = { [1] = { [2] = -3 } } } } } },
+      },
+    }
+    assert.equal((canvas.font.truetype(bytes):measure('AV', { size = 10 })), 17)
+  end)
+
+  it('rejects CFF2 outlines by name', function()
+    local cff2 = font_of({ 'endchar' }):gsub('CFF ', 'CFF2', 1)
+    assert.raises(
+      function() return canvas.font.truetype(cff2) end,
+      'CFF2 outlines are not supported'
+    )
+  end)
+
+  it('rejects accented glyphs built with seac by name', function()
+    local bytes = font_of { 0, 0, 65, 66, 'endchar' }
+    assert.raises(function() draw(bytes, 'B') end, 'seac')
+  end)
+
+  it('rejects an operator it does not interpret by name', function()
+    local bytes = font_of { 1, 1, { raw = '\12\23' }, 'endchar' }
+    assert.raises(function() draw(bytes, 'B') end, 'operator 12 23')
+  end)
+
+  it('rejects subroutines nested too deeply', function()
+    local bytes = font_of(
+      { -107, 'callsubr', 'endchar' },
+      { subrs = { { -107, 'callsubr', 'return' } } }
+    )
+    assert.raises(function() draw(bytes, 'B') end, 'nested too deeply')
+  end)
+end)
+
+describe('CFF system fonts', function()
+  local stix = read_first {
+    '/System/Library/Fonts/Supplemental/STIXTwoMath.otf',
+    '/usr/share/fonts/opentype/stix/STIXTwoMath-Regular.otf',
+    '/usr/share/fonts/OTF/STIXTwoMath-Regular.otf',
+  }
+  if not stix then
+    pending 'needs STIX Two Math'
+    return
+  end
+
+  it('draws text and math symbols from STIX Two Math', function()
+    local font = canvas.font.truetype(stix, { size = 32 })
+    for _, ch in ipairs { 'x', '\226\136\145', '\226\136\171' } do
+      local img = canvas.image(64, 64)
+      img:text(ch, 0, 0, color.WHITE, { font = font, size = 32 })
+      local ink, get = 0, pixel.reader(img)
+      for y = 0, img.h - 1 do
+        for x = 0, img.w - 1 do
+          if select(4, get(x, y)) > 0 then ink = ink + 1 end
+        end
+      end
+      assert.ok(ink > 60, ('%s inks %d pixels'):format(ch, ink))
+    end
   end)
 end)
