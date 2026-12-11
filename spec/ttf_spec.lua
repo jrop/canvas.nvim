@@ -161,7 +161,7 @@ describe('font.find', function()
     local ok, result = pcall(canvas.font.default, { size = 32 })
     vim.g.canvas_font = saved
     assert.ok(ok, tostring(result))
-    assert.ok(result:has(65), 'default font has A')
+    assert.ok((result --[[@as canvas.Font]]):has(65), 'default font has A')
   end)
 
   it('default() raises when vim.g.canvas_font names nothing usable', function()
@@ -184,7 +184,7 @@ describe('font.find', function()
     local ok, result = pcall(canvas.font.default, { size = 32 })
     vim.g.font, vim.g.canvas_font, vim.o.guifont = saved_font, saved_canvas, saved_guifont
     assert.ok(ok, tostring(result))
-    assert.ok(result:has(65), 'default font has A')
+    assert.ok((result --[[@as canvas.Font]]):has(65), 'default font has A')
   end)
 end)
 
@@ -386,16 +386,19 @@ describe('CFF fonts built for the spec', function()
     local got = draw(bytes, str or 'B')
     local p = canvas.path()
     for _, cmd in ipairs(shape) do
-      local pts = {}
-      for i = 2, #cmd, 2 do
-        pts[#pts + 1], pts[#pts + 2] = cmd[i], 20 - cmd[i + 1]
+      --- The `i`th number of `cmd`, flipped to y down when it is a y.
+      --- @param i integer
+      --- @return number
+      local function at(i)
+        local n = cmd[i] --[[@as number]]
+        return i % 2 == 1 and 20 - n or n
       end
       if cmd[1] == 'move' then
-        p:close():move_to(unpack(pts))
+        p:close():move_to(at(2), at(3))
       elseif cmd[1] == 'line' then
-        p:line_to(unpack(pts))
+        p:line_to(at(2), at(3))
       else
-        p:cubic_to(unpack(pts))
+        p:cubic_to(at(2), at(3), at(4), at(5), at(6), at(7))
       end
     end
     local img = canvas.image(40, 30)

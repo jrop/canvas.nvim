@@ -39,7 +39,10 @@ describe('image', function()
   end)
 
   it('rejects edit without a function', function()
-    assert.raises(function() canvas.image(1, 1):edit(nil) end, 'image:edit: expected a function')
+    assert.raises(function()
+      ---@diagnostic disable-next-line: param-type-mismatch
+      canvas.image(1, 1):edit(nil)
+    end, 'image:edit: expected a function')
   end)
 
   it('keeps straight color through translucent storage', function()

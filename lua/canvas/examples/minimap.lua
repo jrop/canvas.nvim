@@ -233,7 +233,7 @@ local function make_map(buf, info, cursor, pal, cw, ch)
   local cells = math.min(MAP_COLS, text_width) --[[@as integer]]
   if cells < 1 or info.height < 1 then return nil, 0 end
 
-  local map_w, map_h = cells * cw, info.height * ch
+  local map_w, map_h = cells * cw, info.height --[[@as integer]] * ch
   local line_count = vim.api.nvim_buf_line_count(buf)
   local tick = vim.api.nvim_buf_get_changedtick(buf)
   if cache.longest_tick ~= tick then

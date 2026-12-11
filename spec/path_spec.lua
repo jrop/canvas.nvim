@@ -270,6 +270,7 @@ describe('fill_path after a failing paint', function()
       img.fill_path,
       img,
       canvas.path():rect(0, 0, 8, 8),
+      ---@diagnostic disable-next-line: param-type-mismatch
       function() error 'boom' end
     )
     assert.equal(ok, false)

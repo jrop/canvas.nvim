@@ -218,6 +218,8 @@ end
 --- @param corners smear.Corner[]
 --- @param particles smear.Particle[]
 --- @param paint canvas.Color
+--- @param cw integer
+--- @param ch integer
 --- @return canvas.Image
 --- @return integer row
 --- @return integer col

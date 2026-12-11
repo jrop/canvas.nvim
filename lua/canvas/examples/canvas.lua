@@ -28,11 +28,12 @@ if not Img.available() then
   return
 end
 
-local font_ok, FONT = pcall(canvas.font.default)
+local font_ok, font = pcall(canvas.font.default)
 if not font_ok then
-  vim.notify(tostring(FONT), vim.log.levels.ERROR)
+  vim.notify(tostring(font), vim.log.levels.ERROR)
   return
 end
+local FONT = font --[[@as canvas.Font]]
 
 local TEXT = 'Neovim'
 local FPS = 15
