@@ -199,13 +199,31 @@ are a shared toolbox the renderer calls as it needs.
   scripts over the workloads in `workloads.lua`; see Commands. Like the
   example, they use only the public canvas API, and they do not depend on the
   example.
-- **`examples/canvas.lua`** — the animated Neovim demo. It draws each frame at
+- **`lua/canvas/examples/canvas.lua`** — the animated Neovim demo. It draws each frame at
   the terminal's cell size and places it in its window with the vendored
   img.nvim, so it runs on every supported Neovim version.
-- **`examples/minimap.lua`** — a code minimap of the current window's buffer. It
+- **`lua/canvas/examples/minimap.lua`** — a code minimap of the current window's buffer. It
   lays the buffer out with the built-in font, colors runs by treesitter capture,
   and shades the lines in view with a gradient, caching the text layer so only
   the band and cursor line change on a scroll.
+- **`lua/canvas/examples/startup.lua`** — a startup screen: "Neovim" in the logo's
+  colors and recent files as a grid of treesitter-colored code thumbnails
+  that fits the window. Keys and labels are buffer text; the pictures are PNGs cached
+  under `stdpath('cache')` by a key of everything that decides their pixels
+  and shown through `Img.file`, so a cached start loads no font.
+  `spec/startup_spec.lua` checks it with img.nvim stubbed.
+- **`lua/canvas/examples/smear.lua`** — a smear cursor. It hides the terminal's cursor
+  through a `blend=100` highlight in `'guicursor'`, and draws its own below
+  the text as one editor placement covering only the cells in use. Each
+  corner of the cursor's box is a critically damped spring, stiff when it
+  leads the motion and loose when it trails, so a jump stretches the box;
+  the smear sheds particles as it moves, or rising fire-colored embers on a jump
+  of eight cells or more. A timer runs only while something moves. It aims
+  again after every redraw, from a decoration provider's `on_end`, because
+  the text can move under a still cursor (a sign column appearing) and a
+  jump off screen has no screen position until the view scrolls.
+  `spec/smear_spec.lua` checks it with img.nvim stubbed, from Neovim 0.11,
+  because 0.10's `nvim -l` keeps no screen view.
 
 ## Test environment
 
@@ -232,7 +250,9 @@ hold however the spec runs, `--isolate case` included.
 - Stylua: single quotes, no call parentheses for simple statements, 2-space
   indent, 100-column width, sorted requires.
 - Keep the package boundary: library modules must not load anything from
-  `examples/`, and the example must consume only the public canvas API.
+  `canvas.examples`, and the examples must consume only the public canvas API
+  (plus `canvas.vendor.img`). The examples live in `lua/canvas/examples`, so
+  they load canvas with a plain `require`; `examples/` is a symlink to it.
 - Pixels are straight-alpha bytes. Compositing converts to premultiplied form
   internally and rounds once on the way back, so `bytes` returns what
   `from_bytes` or `edit` wrote.

@@ -1,9 +1,9 @@
 --[[
 Canvas - a glowing Neovim mark with outline text
 
-Open this file and run :luafile % in Neovim 0.10 or newer, on a terminal with
-Kitty graphics support (kitty, Ghostty, or WezTerm). The example adds this
-checkout to the module path, paints the mark into a canvas sized to the
+With canvas.nvim on the runtimepath, open this file and run :luafile % in
+Neovim 0.10 or newer, on a terminal with Kitty graphics support (kitty,
+Ghostty, or WezTerm). The example paints the mark into a canvas sized to the
 terminal's cells, and hands each frame to img.nvim, vendored in
 lua/canvas/vendor/img.lua, which places it in the demo's window.
 
@@ -16,18 +16,7 @@ drawn with the font `canvas.font.default()` finds through the `vim.g.*`
 preference chain.
 --]]
 
--- `:luafile` normally names the chunk `@/abs/path`, but a runner that executes
--- the file as a string chunk names it `/abs/path` with no `@`. Strip the marker
--- only when it is present; `:sub(2)` would turn an absolute path into a relative
--- one in the string-chunk case. Adding the checkout to `package.path` directly
--- also avoids depending on the runtimepath or on the package being packadd'ed.
-local chunk = debug.getinfo(1, 'S')
-local source = (chunk and chunk.source or ''):gsub('^@', '')
-local root = vim.fn.fnamemodify(source, ':p:h:h')
-if root ~= '' then
-  package.path = ('%s/lua/?.lua;%s/lua/?/init.lua;%s'):format(root, root, package.path)
-end
-
+vim.o.rtp = '.,' .. vim.o.rtp
 local Img = require 'canvas.vendor.img'
 local canvas = require 'canvas'
 local color = canvas.color

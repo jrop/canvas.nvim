@@ -360,7 +360,9 @@ panel:text('ready', 2 * cw, 3 * ch, '#cdd6f4', { font = font, size = ch })
 `examples/canvas.lua` draws a glowing 3D wireframe of the Neovim mark and places
 each frame in its window with img.nvim. It runs on Neovim 0.10 or newer, in a
 terminal with Kitty graphics support, such as kitty, Ghostty, or WezTerm. Open
-the file and run `:luafile %`. It sizes each frame from `Img.cell_size()`, so the
+the file and run `:luafile %`. The examples live in `lua/canvas/examples`, which
+`examples/` links to, so they load canvas with a plain `require`; canvas.nvim
+only has to be on the runtimepath, e.g., after `:packadd canvas.nvim`. It sizes each frame from `Img.cell_size()`, so the
 frame stays sharp, and it uses the copy of img.nvim vendored as a development
 dependency in `lua/canvas/vendor/img.lua`, so it needs nothing else installed.
 
@@ -371,6 +373,53 @@ window's right edge. It lays the buffer out with the found default font, colors
 each run by its treesitter capture, and shades the lines in view with a
 gradient. It runs under the same conditions and with the same vendored img.nvim
 as the animated example.
+
+### Run the startup screen example
+
+`examples/startup.lua` turns the current window into a startup screen: "Neovim"
+in the logo's blue and green, and up to six recent files as a grid of cards,
+each a treesitter-colored thumbnail of the file's first lines above its name.
+The grid takes as many cards to a row as the window's width allows. The keys
+`1`-`6` open a card, `e` starts a new file, and `q` quits. To see it at every
+start without arguments, add this to your config:
+
+```lua
+vim.api.nvim_create_autocmd('VimEnter', {
+  callback = function()
+    if vim.fn.argc() == 0 then require 'canvas.examples.startup' end
+  end,
+})
+```
+
+The labels and keys are buffer text, so on a terminal without Kitty graphics
+the screen still lists the files. The pictures are cached as PNGs under
+`stdpath('cache')/canvas-startup`, so a later start loads no font and draws
+nothing until a file, the colorscheme, or the window's cell size changes.
+
+### Run the smear cursor example
+
+`examples/smear.lua` replaces the terminal's cursor with a drawn one that
+smears between jumps. Run `:luafile examples/smear.lua`, and move around: a
+jump stretches the cursor's box toward its new cell, because the corners that
+lead the motion arrive before the trailing ones, and the smear sheds
+particles as it moves. A jump of eight cells or more trails fire instead, i.e. embers
+that glow white, cool through orange to red, and rise as they fade. A step to
+a neighboring cell moves without a smear.
+
+The cursor is a picture below the text, so the character under a block
+cursor stays readable: once the block lands, that character takes the
+editor's background color. Insert mode draws a bar, replace mode an
+underline, and the cursor smears onto the command line and back. Call
+`_G.__canvas_smear_stop()` to bring the terminal's cursor back. The example
+needs Neovim 0.11 or newer, whose terminal UI hides its cursor for a highlight
+with `blend=100`.
+
+On macOS, WezTerm draws the smear with heavy flicker, and a floating window
+opened afterward, such as a picker, can show only parts of its border until you
+type in it. kitty and Ghostty draw it cleanly on macOS, and so does WezTerm on
+Linux. The cause is likely WezTerm's handling of images that are replaced every
+frame (see [wezterm#7953](https://github.com/wezterm/wezterm/issues/7953) and
+[wezterm#2422](https://github.com/wezterm/wezterm/issues/2422)).
 
 ### Work on the library
 
@@ -453,8 +502,10 @@ without instruction._
 | `lua/canvas/png.lua`       | PNG encoding and decoding.                                     |
 | `lua/canvas/zlib.lua`      | DEFLATE and CRC32, via the system zlib or a pure-Lua fallback. |
 | `lua/canvas/color.lua`     | Color constructors and constants.                              |
-| `examples/canvas.lua`      | Animated Neovim demo that displays frames through img.nvim.    |
-| `examples/minimap.lua`     | A code minimap drawn with the built-in font and placed in its window. |
+| `lua/canvas/examples/canvas.lua` | Animated Neovim demo that displays frames through img.nvim.    |
+| `lua/canvas/examples/minimap.lua` | A code minimap drawn with the built-in font and placed in its window. |
+| `lua/canvas/examples/startup.lua` | A startup screen of recent files as code thumbnails, with cached pictures. |
+| `lua/canvas/examples/smear.lua` | A cursor that smears between jumps, and trails particles or fire. |
 | `scripts/workloads.lua`    | Fixed frame sequences that the benchmark and profiler run.     |
 | `scripts/benchmark.lua`    | Times workloads in fresh processes, and compares against a git ref. |
 | `scripts/profile.lua`      | Profiles one workload with LuaJIT's profiler and trace events. |

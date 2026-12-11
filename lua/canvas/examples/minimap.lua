@@ -1,9 +1,9 @@
 --[[
 minimap - a code minimap of this window's buffer, drawn with canvas.nvim
 
-Open this file and run :luafile % in Neovim 0.10 or newer, on a terminal with
-Kitty graphics support, such as kitty, Ghostty, or WezTerm. The example draws a
-minimap of the current window's buffer along the window's right edge:
+With canvas.nvim on the runtimepath, open this file and run :luafile % in
+Neovim 0.10 or newer, on a terminal with Kitty graphics support, such as kitty,
+Ghostty, or WezTerm. The example draws a minimap of the current window's buffer along the window's right edge:
 
 1. Each source line is drawn with the font `canvas.font.default()` finds
    (the `vim.g.*` preference chain), scaled to fit the whole buffer into
@@ -22,22 +22,7 @@ window (:q) or deleting the buffer (:bd) removes it, and so does running
 :luafile % again, which starts a fresh map in its place.
 --]]
 
---  ____  _     _____ _   _
--- | __ )| |   | ____| | | |
--- |  _ \| |   |  _| | |_| |
--- | |_) | |___| |___|  _  |
--- |____/|_____|_____|_| |_|
-
--- `:luafile` normally names the chunk `@/abs/path`, but a runner that executes
--- the file as a string chunk names it `/abs/path` with no `@`. Strip the marker
--- only when it is present, so an absolute path stays absolute.
-local chunk = debug.getinfo(1, 'S')
-local source = (chunk and chunk.source or ''):gsub('^@', '')
-local root = vim.fn.fnamemodify(source, ':p:h:h')
-if root ~= '' then
-  package.path = ('%s/lua/?.lua;%s/lua/?/init.lua;%s'):format(root, root, package.path)
-end
-
+vim.o.rtp = '.,' .. vim.o.rtp
 local Img = require 'canvas.vendor.img'
 local canvas = require 'canvas'
 local color = canvas.color

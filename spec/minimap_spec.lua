@@ -33,7 +33,7 @@ local function drawn(lines, cursor_line)
   vim.api.nvim_buf_set_lines(buf, 0, -1, false, lines)
   vim.api.nvim_set_current_buf(buf)
 
-  local ok, err = pcall(dofile, 'examples/minimap.lua')
+  local ok, err = pcall(dofile, 'lua/canvas/examples/minimap.lua')
   local flushed = ok and vim.wait(500, function() return captured ~= nil end)
   if flushed and cursor_line then
     local first = captured
