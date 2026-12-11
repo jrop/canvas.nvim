@@ -733,8 +733,12 @@ local function font_files()
       local real = vim.fn.resolve(dir)
       if seen[real] then return end
       seen[real] = true
-      local ok, entries = pcall(vim.fn.readdir, dir)
-      if not ok or type(entries) ~= 'table' then return end
+      local handle = vim.uv.fs_scandir(dir)
+      if not handle then return end
+      local entries = {} --- @type string[]
+      for name in vim.uv.fs_scandir_next, handle do
+        entries[#entries + 1] = name
+      end
       table.sort(entries)
       for _, name in ipairs(entries) do
         local path = dir .. '/' .. name
