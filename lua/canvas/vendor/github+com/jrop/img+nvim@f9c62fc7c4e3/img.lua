@@ -1,4 +1,4 @@
-local __loading = package.loaded['nvim-bundle/2'] or {} package.loaded['nvim-bundle/2'] = __loading local __path = vim.uv.fs_realpath(debug.getinfo(1, 'S').source:sub(2)) local __main = __path ~= nil and arg ~= nil and arg[0] ~= nil and vim.uv.fs_realpath(arg[0]) == __path local __load = (function(key, body, ...) local cached = package.loaded[key] if cached == __loading then if __main then return body({}, ...) end error("loop or previous error loading module '" .. key .. "'", 2) end if cached ~= nil then return cached end package.loaded[key] = __loading if __main then vim.opt.rtp:prepend '.' end local value = body(__main and arg or {}, ...) if value == nil then value = true end package.loaded[key] = value return value end) --[[@as fun<T>(key: string, body: fun(arg: string[], ...): T, ...): T]] return __load("nvim-bundle/2:https://github.com/jrop/img.nvim@701d339208b786a1f67a29b50abb83b655012282:img.lua", function(arg, ...) --- Translate a placement anchor into kitty graphics placements.
+local __loading = package.loaded['nvim-bundle/2'] or {} package.loaded['nvim-bundle/2'] = __loading local __path = vim.uv.fs_realpath(debug.getinfo(1, 'S').source:sub(2)) local __main = __path ~= nil and arg ~= nil and arg[0] ~= nil and vim.uv.fs_realpath(arg[0]) == __path local __load = (function(key, body, ...) local cached = package.loaded[key] if cached == __loading then if __main then return body({}, ...) end error("loop or previous error loading module '" .. key .. "'", 2) end if cached ~= nil then return cached end package.loaded[key] = __loading if __main then vim.opt.rtp:prepend '.' end local value = body(__main and arg or {}, ...) if value == nil then value = true end package.loaded[key] = value return value end) --[[@as fun<T>(key: string, body: fun(arg: string[], ...): T, ...): T]] return __load("nvim-bundle/2:https://github.com/jrop/img.nvim@f9c62fc7c4e31d639e595077f670994d4eaab1d6:img.lua", function(arg, ...) --- Translate a placement anchor into kitty graphics placements.
 ---
 --- The library supports three anchors: a buffer cell painted in every window
 --- showing that buffer, a fixed offset inside one window's text area, and an
@@ -13,10 +13,10 @@ local __loading = package.loaded['nvim-bundle/2'] or {} package.loaded['nvim-bun
 --- @class img
 local M = {}
 
-local Kitty = require 'canvas.vendor.github+com.jrop.img+nvim@701d339208b7.img.kitty'
-local Placements = require 'canvas.vendor.github+com.jrop.img+nvim@701d339208b7.img.placement'
-local Source = require 'canvas.vendor.github+com.jrop.img+nvim@701d339208b7.img.source'
-local Tty = require 'canvas.vendor.github+com.jrop.img+nvim@701d339208b7.img.tty'
+local Kitty = require 'canvas.vendor.github+com.jrop.img+nvim@f9c62fc7c4e3.img.kitty'
+local Placements = require 'canvas.vendor.github+com.jrop.img+nvim@f9c62fc7c4e3.img.placement'
+local Source = require 'canvas.vendor.github+com.jrop.img+nvim@f9c62fc7c4e3.img.source'
+local Tty = require 'canvas.vendor.github+com.jrop.img+nvim@f9c62fc7c4e3.img.tty'
 
 M.png = Source.png
 M.rgba = Source.rgba
@@ -137,8 +137,30 @@ Image.__index = Image
 
 --- Whether the terminal shows kitty graphics. The probe blocks for up to a
 --- second, so callers should do this once per mount, not per render.
+---
+--- Before Neovim 0.12, and inside tmux, the terminal cannot be asked, so this
+--- assumes it shows graphics and warns once per session. `vim.g.img = true`
+--- silences the warning, and `vim.g.img = false` turns graphics off without
+--- asking, e.g. for a terminal that answers the probe and then draws nothing.
 --- @return boolean
-function M.available() return Kitty.supported() end
+function M.available()
+  if vim.g.img == false then return false end
+  local supported = Kitty.supported()
+  if supported ~= nil then return supported end
+  if vim.g.img == nil and not M._warned then
+    M._warned = true
+    vim.api.nvim_echo({
+      {
+        'img: this Neovim (before 0.12) or tmux cannot ask the terminal whether it shows images. '
+          .. 'Set vim.g.img = true if images show, or false to turn them off.',
+        'WarningMsg',
+      },
+    }, true, {})
+  end
+  return true
+end
+
+M._warned = false
 
 --- The size of one terminal cell, in pixels. An image of `cols * w` by
 --- `rows * h` pixels fills a box of `cols` by `rows` cells exactly, so the

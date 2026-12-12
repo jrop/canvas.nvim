@@ -11,7 +11,7 @@ if
   and __source:sub(1, 1) == '@'
   and vim.fn.fnamemodify(__source:sub(2), ':p') == vim.fn.fnamemodify(arg[0], ':p')
 then
-  arg[0] = vim.fs.dirname(__source:sub(2)) .. '/github+com/jrop/img+nvim@701d339208b7/img.lua'
-  return __as(function() return require 'canvas.vendor.github+com.jrop.img+nvim@701d339208b7.img' end, dofile(arg[0]))
+  arg[0] = vim.fs.dirname(__source:sub(2)) .. '/github+com/jrop/img+nvim@f9c62fc7c4e3/img.lua'
+  return __as(function() return require 'canvas.vendor.github+com.jrop.img+nvim@f9c62fc7c4e3.img' end, dofile(arg[0]))
 end
-return require 'canvas.vendor.github+com.jrop.img+nvim@701d339208b7.img'
+return require 'canvas.vendor.github+com.jrop.img+nvim@f9c62fc7c4e3.img'

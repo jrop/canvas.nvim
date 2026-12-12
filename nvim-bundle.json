@@ -3,7 +3,7 @@
   "dev_dependencies": {
     "args": {
       "entry": "args",
-      "ref": "v0.1.1",
+      "ref": "v0.1.2",
       "repo": "jrop/args.nvim"
     },
     "img": {
@@ -11,12 +11,12 @@
       "exclude": [
         "img/vendor/test.lua"
       ],
-      "ref": "v0.2.4",
+      "ref": "v0.2.5",
       "repo": "jrop/img.nvim"
     },
     "test": {
       "entry": "test",
-      "ref": "v0.4.3",
+      "ref": "v0.4.4",
       "repo": "jrop/test.nvim"
     }
   },
