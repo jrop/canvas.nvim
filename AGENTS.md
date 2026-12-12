@@ -201,9 +201,9 @@ are a shared toolbox the renderer calls as it needs.
   LuaJIT silently ignores a second declaration of a name, so another module's
   `crc32` would otherwise define the types canvas calls zlib through.
   `_implementations` and `_use` exist for the specs.
-- **`lua/canvas/vendor/test.lua`** — test.nvim, vendored by `nvim-bundle` from
-  `nvim-bundle.json`. The file is generated and stylua-ignored, so change the
-  pin and run `nvim-bundle install` rather than editing it. Specs import the
+- **`lua/canvas/vendor/test.lua`** — test.nvim, vendored by `nvl` from
+  `nvelope.json`. The file is generated and stylua-ignored, so change the
+  pin and run `nvl install` rather than editing it. Specs import the
   spec API from it, i.e., `describe`, `it`, and `assert` are locals, not
   globals. Its `assert.deep_equal` takes `(got, want)`.
 - **`lua/canvas/vendor/img.lua`** — img.nvim, vendored the same way as a

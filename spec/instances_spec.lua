@@ -1,5 +1,5 @@
 --- Two plugins that vendor different commits of canvas run every canvas
---- module twice in one Lua state, because nvim-bundle shares a module only
+--- module twice in one Lua state, because nvelope shares a module only
 --- between copies of the same commit. LuaJIT's C declarations are shared by
 --- the whole state, so both copies must survive declaring the same names
 --- again.

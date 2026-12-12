@@ -100,21 +100,21 @@ image named `img`.
 ### Install canvas
 
 Vendor canvas into your plugin with
-[nvim-bundle](https://github.com/jrop/nvim-bundle#install):
+[nvelope](https://github.com/jrop/nvelope.nvim#install):
 
 ```sh
-nvim-bundle install jrop/canvas.nvim@master canvas
+nvl install jrop/canvas.nvim@master canvas
 ```
 
 This bundles `canvas` and its `color`, `font`, and `math` modules into one
 file, `lua/<your-plugin>/vendor/canvas.lua`, and records the commit it used in
-`nvim-bundle.json`. Your code loads it with
+`nvelope.json`. Your code loads it with
 `local Canvas = require '<your-plugin>.vendor.canvas'`. canvas.nvim has no
 release tag yet, so the command follows the `master` branch, and
-`nvim-bundle update canvas` moves the vendored file to the branch's newest
+`nvl update canvas` moves the vendored file to the branch's newest
 commit.
 
-Without nvim-bundle, installation means making `require 'canvas'` resolve from
+Without nvelope, installation means making `require 'canvas'` resolve from
 a checkout, in one of the following two ways.
 
 **Add the checkout to the Lua module path.** This works for any LuaJIT process.
