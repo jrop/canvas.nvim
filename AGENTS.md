@@ -75,7 +75,7 @@ call as a command; it never decides which pixels a command covers. The
 renderer decides that. The geometry modules (`path`, `font`, `transform`)
 are a shared toolbox the renderer calls as it needs.
 
-- **`lua/canvas/init.lua`** — the public table: `image`, `path`, `transform`,
+- **`lua/canvas/init.lua`** — the public table: `image`, `path`, `cells`, `transform`,
   `mask`, `gradient`, `color`, `font`, and `png`.
 - **`lua/canvas/image.lua`** — the image API, in three chapters:
   - *Paints*: `channels`, `check_paint`, and `painter`, which resolves a paint
@@ -86,7 +86,7 @@ are a shared toolbox the renderer calls as it needs.
   - *Image*: an image is a handle onto a surface, i.e. `_surface` plus
     the rectangle `_x`, `_y`, `w`, `h`, which is what makes a view share its
     parent's pixels. `new`, `from_bytes`, `decode` (PNG sniffing today),
-    `edit`, `fill`, `view`, `clone`, and `bytes`.
+    `edit`, `fill`, `view`, `clone`, `quantize`, and `bytes`.
   - *Drawing*: `fill_path`, `stroke_path`, `text`, `draw`, and `fill` check
     their arguments, resolve a `clip` path or rect into a mask, and hand the
     renderer a command (see `command.lua`), with the paint resolved but
@@ -176,7 +176,22 @@ are a shared toolbox the renderer calls as it needs.
   and global subroutines) that draws a glyph as a path. CFF2, `seac`
   accents, and the deprecated arithmetic operators raise by name.
 - **`lua/canvas/color.lua`** — colors, and `try_unpack`, the one place that
-  decides what a color is.
+  decides what a color is. It also owns `_levels` and `_snap`, the per-byte
+  tables that snap a channel to a list of levels; the xterm palette built
+  from them (`_XTERM_CUBE`, `_XTERM_GRAYS`, `xterm`, and `_xterm_rgb`, which
+  `quantize` shares); and `ansi`. `xterm` and `ansi` take `0xRRGGBB`
+  integers, the form `canvas.cells` returns.
+- **`lua/canvas/cells.lua`** — `canvas.cells`: an image as half-block
+  terminal cells, one cell per column and pair of rows, returned as rows of
+  runs that share one `fg` and `bg`. Like `png`, it reads pixels through
+  `edit`.
+- **`lua/canvas/quantize.lua`** — what `img:quantize` does once its
+  arguments are checked: each preset (`PRESETS`) as the `color` levels its
+  channels snap to, plus a gray ramp for `'xterm256'`, and an 8x8 Bayer
+  threshold per pixel, or 0.5 without dithering. It owns the `'cube16'`
+  levels and the dither option, and reads the xterm levels and the
+  cube-or-gray choice from `color`, so a quantized
+  color and `color.xterm` agree. Like `png`, it reads pixels through `edit`.
 - **`lua/canvas/png.lua`** — lossless encoding (exact palette with `tRNS`, else
   filtered RGB/RGBA) and decoding.
 - **`lua/canvas/zlib.lua`** — CRC32, inflate, and deflate, through one of two
@@ -202,6 +217,16 @@ are a shared toolbox the renderer calls as it needs.
 - **`lua/canvas/examples/canvas.lua`** — the animated Neovim demo. It draws each frame at
   the terminal's cell size and places it in its window with the vendored
   img.nvim, so it runs on every supported Neovim version.
+- **`lua/canvas/examples/canvas_cells.lua`** — the same demo with no
+  graphics protocol: each frame is drawn at 4 times the cell canvas's size,
+  shrunk into it with `img:draw`'s `'area'` filter (drawn straight at cell
+  size, the pixel-sized strokes covered whole half-cells), quantized to
+  `PALETTE` (`'cube16'`) without dithering, and goes through `canvas.cells` into the
+  demo buffer's text. Pixels left at the snapped backdrop are made
+  transparent first, so empty cells are plain spaces with no highlight. Each
+  run gets two extmarks, a text-color group and a background group, one
+  group per palette color and side, because Neovim never frees a highlight
+  group and a group per color pair ran out (E849) within seconds.
 - **`lua/canvas/examples/minimap.lua`** — a code minimap of the current window's buffer. It
   lays the buffer out with the built-in font, colors runs by treesitter capture,
   and shades the lines in view with a gradient, caching the text layer so only

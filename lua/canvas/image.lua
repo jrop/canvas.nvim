@@ -4,6 +4,7 @@
 
 local Color = require 'canvas.color'
 local Path = require 'canvas.path'
+local Quantize = require 'canvas.quantize'
 local Render = require 'canvas.render'
 local drawing = require 'canvas.drawing'
 local font = require 'canvas.font'
@@ -272,6 +273,39 @@ function Image:view(x, y, w, h)
     _x = self._x + x,
     _y = self._y + y,
   }, Image)
+end
+
+--- Snap every pixel's color to a palette, in place, leaving alpha as it is.
+--- A small fixed palette is what lets a caller name each color it may meet,
+--- e.g. one Neovim highlight group per color.
+---
+--- - `'cube16'` rounds each channel to one of 16 levels, the multiples of 17:
+---   4096 colors.
+--- - `'xterm256'` snaps to xterm colors 16..255, i.e. its 6x6x6 cube and its
+---   24 grays, whichever is nearer; `color.xterm` gives a result's index.
+--- @param preset canvas.QuantizePreset
+--- @param opts? canvas.QuantizeOpts
+--- @return canvas.Image self
+function Image:quantize(preset, opts)
+  local palette = Quantize.PRESETS[preset]
+  if not palette then
+    local names = {}
+    for name in pairs(Quantize.PRESETS) do
+      names[#names + 1] = ("'%s'"):format(name)
+    end
+    table.sort(names)
+    error(
+      ('image:quantize: preset must be one of %s, got %q'):format(
+        table.concat(names, ', '),
+        tostring(preset)
+      ),
+      2
+    )
+  end
+  local o = options.check(opts, Quantize.OPTIONS, 'image:quantize') --[[@as canvas.QuantizeOpts]]
+  local dither = o.dither == 'bayer'
+  self:edit(function(data, w, h, stride) Quantize.run(data, w, h, stride, palette, dither) end)
+  return self
 end
 
 --- An independent copy of this image or view, with its own pixels.

@@ -19,6 +19,7 @@ local image = setmetatable({ from_bytes = Image.from_bytes, decode = Image.decod
 return {
   image = image,
   path = Path.new,
+  cells = require 'canvas.cells',
   transform = Transform.new,
   color = require 'canvas.color',
   font = require 'canvas.font',

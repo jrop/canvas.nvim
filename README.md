@@ -473,6 +473,7 @@ without instruction._
 | `canvas.image.from_bytes(w, h, s)` | Create an image from straight RGBA bytes, the layout `img:bytes()` returns. |
 | `canvas.image.decode(bytes)`    | Decode an image from encoded bytes, sniffing the format. PNG today. |
 | `canvas.path()`                   | Create an empty path.                               |
+| `canvas.cells(img)`               | An image as half-block terminal cells: one row of runs `{ text, fg, bg }` per two pixel rows, each color a `0xRRGGBB` integer or `nil` where the pixel is transparent. |
 | `canvas.transform(a?, b?, c?, d?, e?, f?)` | Create a transform from its six entries, or the identity. |
 | `canvas.mask(w, h)`               | Create an empty clip mask.                          |
 | `canvas.gradient`                 | `linear` and `radial` gradient constructors.        |
@@ -502,7 +503,10 @@ without instruction._
 | `lua/canvas/png.lua`       | PNG encoding and decoding.                                     |
 | `lua/canvas/zlib.lua`      | DEFLATE and CRC32, via the system zlib or a pure-Lua fallback. |
 | `lua/canvas/color.lua`     | Color constructors and constants.                              |
+| `lua/canvas/cells.lua`     | An image as half-block terminal cells: rows of colored text runs. |
+| `lua/canvas/quantize.lua`  | Snapping pixels to a fixed palette, with optional Bayer dithering. |
 | `lua/canvas/examples/canvas.lua` | Animated Neovim demo that displays frames through img.nvim.    |
+| `lua/canvas/examples/canvas_cells.lua` | The same demo drawn as half-block text, snapped to a fixed palette (`cube16` by default), with no graphics protocol. |
 | `lua/canvas/examples/minimap.lua` | A code minimap drawn with the built-in font and placed in its window. |
 | `lua/canvas/examples/startup.lua` | A startup screen of recent files as code thumbnails, with cached pictures. |
 | `lua/canvas/examples/smear.lua` | A cursor that smears between jumps, and trails particles or fire. |
@@ -519,6 +523,7 @@ without instruction._
 | `img:fill(paint)`                    | `img`        | Overwrites every pixel. A gradient is laid out in the image's pixel coordinates.          |
 | `img:view(x, y, w, h)`               | `Image`      | Shares pixels. Clipped at `img`'s right and bottom edges; wholly beyond them gives an empty view. A corner left of or above `img` raises, since clipping there would shift the view's coordinates. |
 | `img:clone()`                        | `Image`      | An independent copy of an image or view.                                                  |
+| `img:quantize(preset, opts?)`        | `img`        | Snaps every pixel to a palette in place, leaving alpha: `'cube16'` (16 levels per channel, 4096 colors) or `'xterm256'` (xterm colors 16..255). `opts.dither` is `'bayer'` (default) or `'none'`. |
 | `img:draw(src, x, y, opts?)`         | `img`        | Composites `src` over the rectangle at `x, y`, optionally transformed. See draw options.  |
 | `img:fill_path(path, paint, opts?)`  | `img`        | Antialiased fill; every subpath counts as closed. See fill options.                       |
 | `img:stroke_path(path, paint, opts?)`| `img`        | Fills `path:stroke(opts)`: a stroke centered on the path. See stroke options.             |
@@ -719,6 +724,8 @@ format instead: only PNG is supported, and other formats raise by name.
 | `color.rgb(r, g, b, a?)` | Channels 0..255; `a` defaults to 255.                    |
 | `color.hex(s)`           | `#rgb`, `#rrggbb`, or `#rrggbbaa`; the `#` is optional.   |
 | `color.int(n, a?)`       | A `0xRRGGBB` integer, as `nvim_get_hl` returns.           |
+| `color.ansi(n, side)`    | The truecolor ANSI escape setting a `0xRRGGBB` integer as `'fg'` or `'bg'`; `nil` gives the terminal's default color. |
+| `color.xterm(n)`         | The index, 16..255, of the xterm color nearest a `0xRRGGBB` integer; exact after `img:quantize 'xterm256'`. |
 | `color.hsv(h, s, v, a?)` | `h`, `s`, `v` in 0..1; `h` wraps.                         |
 | `color.mix(c1, c2, t)`   | Weighted by each color's alpha, so fading toward `TRANSPARENT` keeps the color. `t` is clamped to 0..1. |
 | `color.unpack(c)`        | The channels `r, g, b, a` of any color form, each clamped to 0..255. |

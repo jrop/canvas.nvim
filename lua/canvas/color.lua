@@ -41,12 +41,17 @@ function M.hex(s)
   return c
 end
 
+--- @param n integer A `0xRRGGBB` integer.
+--- @return integer r, integer g, integer b
+local function channels(n) return math.floor(n / 65536) % 256, math.floor(n / 256) % 256, n % 256 end
+
 --- Unpack a `0xRRGGBB` integer, the form `nvim_get_hl` reports colors in.
 --- @param n integer
 --- @param a? number Defaults to 255.
 --- @return canvas.Color
 function M.int(n, a)
-  return M.rgb(math.floor(n / 65536) % 256, math.floor(n / 256) % 256, n % 256, a)
+  local r, g, b = channels(n)
+  return M.rgb(r, g, b, a)
 end
 
 --- Convert HSV, each in 0..1, to a color. Hue wraps, so an animation can
@@ -150,6 +155,89 @@ function M.mix(c1, c2, t)
   if a <= 0 then return M.rgb(0, 0, 0, 0) end
   return M.rgb((r1 * w1 + r2 * w2) / a, (g1 * w1 + g2 * w2) / a, (b1 * w1 + b2 * w2) / a, a)
 end
+
+--- The ANSI escape that sets a `0xRRGGBB` integer as the text color (`'fg'`)
+--- or the background (`'bg'`), in truecolor. `nil` selects the terminal's
+--- default color, so a transparent cell from `canvas.cells` needs no special
+--- case: `color.ansi(run.fg, 'fg') .. color.ansi(run.bg, 'bg') .. run.text`.
+--- @param n integer?
+--- @param side 'fg'|'bg'
+--- @return string
+function M.ansi(n, side)
+  if side ~= 'fg' and side ~= 'bg' then error("color.ansi: side must be 'fg' or 'bg'", 2) end
+  local base = side == 'fg' and 38 or 48
+  if n == nil then return ('\27[%dm'):format(base + 1) end
+  return ('\27[%d;2;%d;%d;%dm'):format(base, channels(n))
+end
+
+--- For each byte value, the position in `values` of the level at or below
+--- it, and how far it lies toward the next level, as 0..1. Tables rather
+--- than a search, because `image:quantize` asks once per pixel: on a 400x240
+--- image, searching cost 27 ms and the tables cost 4.
+--- @class canvas.Levels
+--- @field values table<integer, integer>
+--- @field lo table<integer, integer>
+--- @field frac number[] 0 outside the levels, so a snap never moves past either end.
+
+--- @param values table<integer, integer> Ascending. A byte past either end snaps to that end.
+--- @return canvas.Levels
+function M._levels(values)
+  local t = { values = values, lo = {}, frac = {} }
+  local i = 1
+  for v = 0, 255 do
+    while values[i + 1] and values[i + 1] <= v do
+      i = i + 1
+    end
+    t.lo[v] = i
+    t.frac[v] = values[i + 1] and math.max(0, (v - values[i]) / (values[i + 1] - values[i])) or 0
+  end
+  return t
+end
+
+--- The position of the level a byte snaps to: the next one up once the byte
+--- lies more than `threshold`, in 0..1 exclusive, of the way there, so 0.5
+--- picks the nearest, the lower on a tie. It is arithmetic rather than an
+--- `if`, because a branch per channel made `image:quantize` with 'xterm256'
+--- three times slower: 11 ms against 4 on a 400x240 image.
+--- @param t canvas.Levels
+--- @param v integer
+--- @param threshold number
+--- @return integer
+function M._snap(t, v, threshold) return t.lo[v] + math.ceil(t.frac[v] - threshold) end
+
+--- The xterm 256-color palette past its 16 theme colors: a 6x6x6 cube of
+--- these levels per channel, then a ramp of 24 grays. `image:quantize`
+--- snaps to the same levels, so a quantized color maps back exactly.
+local CUBE = M._levels { 0, 95, 135, 175, 215, 255 }
+local grays = {}
+for k = 0, 23 do
+  grays[k + 1] = 8 + 10 * k
+end
+local GRAYS = M._levels(grays)
+M._XTERM_CUBE, M._XTERM_GRAYS = CUBE, GRAYS
+
+--- `color.xterm` for a color already split into channels.
+--- @param r integer
+--- @param g integer
+--- @param b integer
+--- @return integer
+function M._xterm_rgb(r, g, b)
+  local snap, cube = M._snap, CUBE.values
+  local ri, gi, bi = snap(CUBE, r, 0.5), snap(CUBE, g, 0.5), snap(CUBE, b, 0.5)
+  local k = snap(GRAYS, math.floor((r + g + b) / 3 + 0.5), 0.5)
+  local v = GRAYS.values[k]
+  local gray_distance = (r - v) ^ 2 + (g - v) ^ 2 + (b - v) ^ 2
+  local cube_distance = (r - cube[ri]) ^ 2 + (g - cube[gi]) ^ 2 + (b - cube[bi]) ^ 2
+  if gray_distance < cube_distance then return 231 + k end
+  return 16 + 36 * (ri - 1) + 6 * (gi - 1) + (bi - 1)
+end
+
+--- The index, 16..255, of the xterm palette color nearest a `0xRRGGBB`
+--- integer: the nearest cube color, unless the gray nearest the channels'
+--- rounded mean is nearer still.
+--- @param n integer
+--- @return integer
+function M.xterm(n) return M._xterm_rgb(channels(n)) end
 
 M.BLACK = M.rgb(0, 0, 0)
 M.WHITE = M.rgb(255, 255, 255)

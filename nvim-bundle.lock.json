@@ -10,15 +10,15 @@
       "source": "https://github.com/jrop/args.nvim"
     },
     "img": {
-      "built_with": "0.5.2",
-      "commit": "ea8c5af3d96aa81a4f1bc5fa60bf0d03ca987f32",
+      "built_with": "0.5.3",
+      "commit": "701d339208b786a1f67a29b50abb83b655012282",
       "entry": "img",
       "exclude": [
         "img/vendor/test.lua"
       ],
       "kind": "tag",
-      "ref": "v0.2.3",
-      "sha256": "22410f746a6bc26d6d30e4ec90a23ab65be2beb6835182b2aa189fe9325155ea",
+      "ref": "v0.2.4",
+      "sha256": "b9100189bd813c7f8b76e69d47df3950928de0ed506b4fdce91186f5a63d7048",
       "source": "https://github.com/jrop/img.nvim"
     },
     "test": {
