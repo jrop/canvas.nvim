@@ -54,6 +54,11 @@ jobs:
         run: |
           mise install
 
+      # git ignores the dev dependencies, so CI restores them, and fails if a
+      # tracked file no longer matches the lock.
+      - name: Restore dev dependencies
+        run: nvl install --frozen
+
       # `mise run ci` runs, in order: format check, lint, and the full
       # test matrix.
       - name: Run CI
